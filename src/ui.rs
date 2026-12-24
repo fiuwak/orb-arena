@@ -15,35 +15,41 @@ pub fn rgb(r: f32, g: f32, b: f32) -> Color {
 pub fn ca(r: f32, g: f32, b: f32, a: f32) -> Color {
     Color::from_rgba(r, g, b, a.clamp(0.0, 1.0))
 }
+// Blue-and-black visual language: every accent is a shade of electric blue,
+// cyan or ice, while panels, overlays and backgrounds stay near-black navy.
 pub fn accent() -> Color {
-    rgb(0.30, 0.88, 1.0)
+    rgb(0.30, 0.82, 1.0)
 }
 pub fn accent2() -> Color {
-    rgb(1.0, 0.36, 0.64)
+    rgb(0.30, 0.55, 1.0)
 }
 pub fn gold() -> Color {
-    rgb(1.0, 0.80, 0.34)
+    rgb(0.66, 0.85, 1.0)
 }
 pub fn text_col() -> Color {
-    rgb(0.93, 0.96, 1.0)
+    rgb(0.92, 0.96, 1.0)
 }
 pub fn muted() -> Color {
-    rgb(0.60, 0.69, 0.85)
+    rgb(0.58, 0.70, 0.88)
 }
 pub fn dim() -> Color {
-    rgb(0.40, 0.48, 0.64)
+    rgb(0.38, 0.48, 0.66)
 }
 pub fn green() -> Color {
-    rgb(0.45, 0.95, 0.58)
+    rgb(0.42, 0.92, 0.92)
 }
 pub fn red() -> Color {
-    rgb(1.0, 0.42, 0.40)
+    rgb(0.76, 0.87, 1.0)
+}
+/// Brightest icy blue reserved for the unlimited mode accents.
+pub fn ice() -> Color {
+    rgb(0.84, 0.94, 1.0)
 }
 pub fn dark_text() -> Color {
-    rgb(0.015, 0.04, 0.07)
+    rgb(0.010, 0.028, 0.060)
 }
 pub fn panel_bg() -> Color {
-    ca(0.030, 0.044, 0.078, 0.92)
+    ca(0.012, 0.022, 0.050, 0.94)
 }
 pub fn tag_color(tag: u8) -> Color {
     match tag {
@@ -62,6 +68,7 @@ pub fn mode_color(mode: crate::sim::Mode) -> Color {
         Mode::Static => green(),
         Mode::Strafe => accent2(),
         Mode::Micro => gold(),
+        Mode::Unlimited => ice(),
     }
 }
 
@@ -309,9 +316,9 @@ pub fn button(
         }
         Btn::Gold => {
             if hover {
-                (ca(1.0, 0.88, 0.52, 1.0), ca(1.0, 0.95, 0.75, 1.0), dark_text())
+                (ca(0.76, 0.91, 1.0, 1.0), ca(0.90, 0.97, 1.0, 1.0), dark_text())
             } else {
-                (ca(1.0, 0.78, 0.32, 1.0), ca(1.0, 0.87, 0.55, 1.0), dark_text())
+                (ca(0.58, 0.80, 1.0, 1.0), ca(0.76, 0.91, 1.0, 1.0), dark_text())
             }
         }
         Btn::Secondary => {
@@ -330,9 +337,9 @@ pub fn button(
         }
         Btn::Danger => {
             if hover {
-                (ca(0.42, 0.13, 0.16, 0.95), red(), rgb(1.0, 0.88, 0.88))
+                (ca(0.30, 0.52, 1.0, 0.96), rgb(0.66, 0.82, 1.0), rgb(0.015, 0.04, 0.09))
             } else {
-                (ca(0.16, 0.06, 0.08, 0.85), ca(1.0, 0.42, 0.40, 0.55), rgb(1.0, 0.68, 0.65))
+                (ca(0.025, 0.05, 0.12, 0.92), ca(0.46, 0.68, 1.0, 0.62), rgb(0.72, 0.86, 1.0))
             }
         }
         Btn::Disabled => (ca(0.05, 0.07, 0.10, 0.7), ca(0.35, 0.42, 0.55, 0.25), ca(0.5, 0.57, 0.68, 0.65)),
@@ -435,9 +442,9 @@ pub fn labeled_field(
 pub fn toggle_switch(app: &mut App, c: &mut Gd<Control>, r: Rect2, on: bool, action: UiAction) {
     let hover = inside(r, app.mouse_pos);
     let (fill, knob_x) = if on {
-        (ca(0.24, 0.82, 1.0, 0.95), r.position.x + r.size.x - r.size.y * 0.5 - 3.0)
+        (ca(0.28, 0.68, 1.0, 0.95), r.position.x + r.size.x - r.size.y * 0.5 - 3.0)
     } else {
-        (ca(0.14, 0.19, 0.28, 0.95), r.position.x + r.size.y * 0.5 + 3.0)
+        (ca(0.08, 0.14, 0.26, 0.95), r.position.x + r.size.y * 0.5 + 3.0)
     };
     let rr = r.size.y * 0.5;
     let cy = r.position.y + rr;

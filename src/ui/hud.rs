@@ -11,6 +11,15 @@ fn fmt_time(secs: f32) -> String {
     format!("{}:{:02}", t / 60, t % 60)
 }
 
+/// Shown timer: remaining match time, or elapsed time in the endless mode.
+fn hud_time(g: &Game) -> f32 {
+    if g.mode.endless() {
+        (g.elapsed - g.pre_t.max(0.0)).max(0.0)
+    } else {
+        g.time_left
+    }
+}
+
 pub fn draw_hud(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     let Some(g) = app.game.take() else { return };
     draw_hud_inner(app, c, s, &g);
@@ -42,30 +51,35 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
     let my_invuln = me.map(|p| p.invuln).unwrap_or(0.0);
 
     // ---------------------------------------------------------- timer (top center)
-    let low = g.time_left <= 10.5 && g.time_left > 0.0;
+    let endless = g.mode.endless();
+    let low = !endless && g.time_left <= 10.5 && g.time_left > 0.0;
     let tcol = if low {
         let p = ((g.time_left * 4.0).sin() * 0.5 + 0.5) as f32;
         red().lerp(text_col(), (p * 0.5) as f64)
     } else {
         text_col()
     };
-    let tw_panel = 236.0;
+    let tw_panel = 290.0;
     let tp = rect(cx - tw_panel * 0.5, 14.0, tw_panel, 80.0);
     c.draw_rect(tp, ca(0.018, 0.028, 0.055, 0.82));
     c.draw_rect_ex(tp, ca(0.45, 0.55, 0.75, 0.32)).filled(false).width(1.0).antialiased(false).done();
     c.draw_rect(rect(tp.position.x, tp.position.y, tw_panel, 3.0), if low { red() } else { mc });
     let mode_lab = if online {
-        format!("PVP  ·  {} СЕК", g.duration)
+        format!("PVP  ·  {}  ·  {} СЕК", app.map_id.name(), g.duration)
+    } else if endless {
+        format!("{}  ·  {}  ·  БЕЗ ЛИМИТА", g.mode.name(), app.map_id.name())
     } else {
-        format!("{}  ·  {} СЕК", g.mode.name().to_uppercase(), g.duration)
+        format!("{}  ·  {}  ·  {} СЕК", g.mode.name(), app.map_id.name(), g.duration)
     };
     text_c(c, &fm, cx, tp.position.y + 19.0, 11, ca(mc.r, mc.g, mc.b, 0.9), &mode_lab);
-    text_c(c, &fm, cx, tp.position.y + 52.0, 36, tcol, &fmt_time(g.time_left));
-    // time progress bar under timer
-    let frac = (g.time_left / g.duration.max(1) as f32).clamp(0.0, 1.0);
-    let bar = rect(cx - 90.0, tp.position.y + 86.0, 180.0, 4.0);
-    c.draw_rect(bar, ca(0.45, 0.55, 0.75, 0.22));
-    c.draw_rect(rect(bar.position.x, bar.position.y, 180.0 * frac, 4.0), if low { red() } else { mc });
+    text_c(c, &fm, cx, tp.position.y + 52.0, 36, tcol, &fmt_time(hud_time(g)));
+    // time progress bar under timer (not shown in the endless mode)
+    if !endless {
+        let frac = (g.time_left / g.duration.max(1) as f32).clamp(0.0, 1.0);
+        let bar = rect(cx - 90.0, tp.position.y + 86.0, 180.0, 4.0);
+        c.draw_rect(bar, ca(0.45, 0.55, 0.75, 0.22));
+        c.draw_rect(rect(bar.position.x, bar.position.y, 180.0 * frac, 4.0), if low { red() } else { mc });
+    }
 
     // ---------------------------------------------------------- score (top left)
     let left_x = 26.0;
@@ -173,7 +187,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
             let pc = match i {
                 0 => gold(),
                 1 => rgb(0.82, 0.87, 0.95),
-                2 => rgb(0.90, 0.58, 0.34),
+                2 => rgb(0.52, 0.76, 1.0),
                 _ => dim(),
             };
             text_l(c, &fm, row.position.x + 8.0, y + 13.0, 12, pc, &format!("{}", i + 1));
@@ -204,7 +218,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
                 };
                 c.draw_rect(rect(bx, y + 18.0, bw * frac, 3.0), hc);
             } else {
-                c.draw_rect(rect(bx, y + 18.0, bw * 0.22, 3.0), ca(1.0, 0.42, 0.40, 0.45));
+                c.draw_rect(rect(bx, y + 18.0, bw * 0.22, 3.0), ca(0.62, 0.80, 1.0, 0.45));
             }
             y += row_h;
         }
@@ -294,7 +308,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
             let bh = 132.0;
             let br = rect(cx - bw * 0.5, cy - bh * 0.5, bw, bh);
             c.draw_rect(br, ca(0.03, 0.045, 0.08, 0.92));
-            c.draw_rect_ex(br, ca(1.0, 0.42, 0.40, 0.55)).filled(false).width(1.5).antialiased(false).done();
+            c.draw_rect_ex(br, ca(0.50, 0.72, 1.0, 0.55)).filled(false).width(1.5).antialiased(false).done();
             c.draw_rect(rect(br.position.x, br.position.y, bw, 3.0), red());
             text_c(c, &ft, cx, cy - 30.0, 38, red(), "ВЫ УСТРАНЕНЫ");
             text_c(c, &fm, cx, cy + 8.0, 15, gold(), &format!("ВОЗРОЖДЕНИЕ ЧЕРЕЗ {:.1} С", my_respawn.max(0.0)));
@@ -310,7 +324,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
     // ---------------------------------------------------------- controls hint (first seconds)
     if !paused && !pre && g.elapsed < 7.0 && !online {
         let a = if g.elapsed < 5.5 { 1.0 } else { ((7.0 - g.elapsed) / 1.5).clamp(0.0, 1.0) };
-        text_r(c, &fm, w - 28.0, h - 26.0, 12, ca(0.60, 0.68, 0.84, 0.7 * a), "WASD — ДВИЖЕНИЕ  ·  ЛКМ — ОГОНЬ  ·  ESC — ПАУЗА");
+        text_r(c, &fm, w - 28.0, h - 26.0, 12, ca(0.60, 0.68, 0.84, 0.7 * a), "WASD — ДВИЖЕНИЕ  ·  ПРОБЕЛ — ПРЫЖОК  ·  ЛКМ — ОГОНЬ  ·  ESC — ПАУЗА");
     }
 
     // ---------------------------------------------------------- pre-start banner
@@ -320,9 +334,11 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
         let a = (k / 0.2).clamp(0.0, 1.0);
         text_outline_c(c, &ft, cx, cy - 118.0, 60, with_a(text_col(), a), ca(0.0, 0.0, 0.0, 0.65), "ПРИГОТОВЬТЕСЬ");
         let sub = if online {
-            format!("PVP  ·  {} СЕК  ·  БЕЗ БОТОВ", g.duration)
+            format!("PVP  ·  {}  ·  {} СЕК  ·  БЕЗ БОТОВ", app.map_id.name(), g.duration)
+        } else if g.mode.endless() {
+            format!("{}  ·  {}  ·  БЕЗ ЛИМИТА", g.mode.name(), app.map_id.name())
         } else {
-            format!("{}  ·  {} СЕК", g.mode.name().to_uppercase(), g.duration)
+            format!("{}  ·  {}  ·  {} СЕК", g.mode.name(), app.map_id.name(), g.duration)
         };
         text_c(c, &fm, cx, cy - 68.0, 16, with_a(mc, a), &sub);
         // circle + number
@@ -359,9 +375,11 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
         let iw = pw - 80.0;
         text_c(c, &ft, cx, pr.position.y + 58.0, 46, text_col(), "ПАУЗА");
         let sub = if online {
-            format!("PVP  ·  {} СЕК  ·  ОНЛАЙН-МАТЧ", g.duration)
+            format!("PVP  ·  {}  ·  {} СЕК  ·  ОНЛАЙН-МАТЧ", app.map_id.name(), g.duration)
+        } else if g.mode.endless() {
+            format!("{}  ·  {}  ·  БЕЗ ЛИМИТА  ·  СОЛО", g.mode.name(), app.map_id.name())
         } else {
-            format!("{}  ·  {} СЕК  ·  СОЛО", g.mode.name().to_uppercase(), g.duration)
+            format!("{}  ·  {}  ·  {} СЕК  ·  СОЛО", g.mode.name(), app.map_id.name(), g.duration)
         };
         let sw = measure(&fm, 13, &sub) + 28.0;
         let sr = rect(cx - sw * 0.5, pr.position.y + 92.0, sw, 28.0);
@@ -393,6 +411,8 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
             } else {
                 "В онлайн-матче время не останавливается — другие игроки продолжают играть. Вернитесь в бой!"
             }
+        } else if g.mode.endless() {
+            "Бесконечный матч остановлен. «Завершить матч» сохранит счёт и статистику в рекордах, «Начать заново» запустит новый матч с теми же настройками."
         } else {
             "Соло-матч полностью остановлен: таймер и цели заморожены."
         };
@@ -405,8 +425,13 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
             let bw = (iw - 14.0) * 0.5;
             let restart_r = rect(px, pr.position.y + 466.0, bw, 52.0);
             button(app, c, restart_r, "НАЧАТЬ ЗАНОВО", UiAction::RestartSolo, Btn::Secondary);
+            let (finish_label, finish_act, finish_style) = if g.mode.endless() {
+                ("ЗАВЕРШИТЬ МАТЧ", UiAction::FinishSolo, Btn::Primary)
+            } else {
+                ("ВЫЙТИ В МЕНЮ", UiAction::PauseLeave, Btn::Danger)
+            };
             let leave_r = rect(px + bw + 14.0, pr.position.y + 466.0, bw, 52.0);
-            button(app, c, leave_r, "ВЫЙТИ В МЕНЮ", UiAction::PauseLeave, Btn::Danger);
+            button(app, c, leave_r, finish_label, finish_act, finish_style);
         } else {
             let bw = 280.0;
             let leave_r = rect(cx - bw * 0.5, pr.position.y + 466.0, bw, 52.0);

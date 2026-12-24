@@ -1,7 +1,91 @@
 use super::*;
 use crate::app::{fmt_num, UiAction};
+use crate::map::MapId;
 use crate::save::CROSS_COLORS;
-use crate::sim::{parse_mode_key, Mode};
+use crate::sim::{
+    clamp_unlim_size, clamp_unlim_speed, mult_label, parse_mode_key, Mode, UNLIM_SIZES, UNLIM_SPEEDS,
+};
+
+/// Clickable map tile shared by solo setup and host setup.
+fn map_tile(app: &mut App, c: &mut Gd<Control>, r: Rect2, id: MapId, compact: bool) {
+    let selected = app.map_id == id;
+    let hover = inside(r, app.mouse_pos);
+    let fh = app.f_head.clone();
+    let fb = app.f_body.clone();
+    let fm = app.f_mono.clone();
+    let fill = if selected {
+        ca(0.08, 0.13, 0.21, 0.96)
+    } else if hover {
+        ca(0.06, 0.09, 0.155, 0.93)
+    } else {
+        ca(0.03, 0.044, 0.078, 0.88)
+    };
+    c.draw_rect(r, fill);
+    if selected {
+        c.draw_rect(rect(r.position.x, r.position.y, r.size.x, 3.0), accent());
+    }
+    let bc = if selected {
+        accent()
+    } else if hover {
+        ca(0.30, 0.88, 1.0, 0.62)
+    } else {
+        ca(0.5, 0.6, 0.78, 0.24)
+    };
+    c.draw_rect_ex(r, bc).filled(false).width(if selected { 2.0 } else { 1.0 }).antialiased(false).done();
+    if selected {
+        corner_ticks(c, r.grow(3.0), accent(), 10.0, 2.0);
+    }
+    let idx = id.id() + 1;
+    let label = format!("КАРТА {:02}", idx);
+    if compact {
+        let dense = r.size.y < 76.0;
+        let pad = if dense { 12.0 } else { 14.0 };
+        let label_size = if dense { 9 } else { 10 };
+        let label_y = r.position.y + if dense { 15.0 } else { 19.0 };
+        text_l(
+            c,
+            &fm,
+            r.position.x + pad,
+            label_y,
+            label_size,
+            if selected { accent() } else { dim() },
+            &label,
+        );
+        if selected {
+            let lab = "ВЫБРАНО";
+            let bsize = if dense { 8 } else { 9 };
+            let tw = measure(&fm, bsize, lab) + 12.0;
+            let bh = if dense { 16.0 } else { 18.0 };
+            let tr = rect(r.position.x + r.size.x - tw - if dense { 8.0 } else { 10.0 }, r.position.y + 5.0, tw, bh);
+            c.draw_rect(tr, ca(0.30, 0.88, 1.0, 0.16));
+            c.draw_rect_ex(tr, ca(0.30, 0.88, 1.0, 0.6)).filled(false).width(1.0).antialiased(false).done();
+            text_c(c, &fm, tr.position.x + tw * 0.5, tr.position.y + bh * 0.5, bsize, accent(), lab);
+        }
+        let name_size = if dense { 16 } else { 18 };
+        let name_y = r.position.y + r.size.y - if dense { 27.0 } else { 29.0 };
+        let name = truncate(&fh, name_size, id.name(), r.size.x - pad * 2.0);
+        text_l(c, &fh, r.position.x + pad, name_y, name_size, if selected { accent() } else { text_col() }, &name);
+        let desc_size = if dense { 10 } else { 12 };
+        let desc_y = r.position.y + r.size.y - if dense { 8.0 } else { 9.0 };
+        let desc_w = r.size.x - pad * 2.0;
+        let d = truncate(&fb, desc_size, id.desc(), desc_w);
+        text_l(c, &fb, r.position.x + pad, desc_y, desc_size, if selected { muted() } else { dim() }, &d);
+    } else {
+        text_l(c, &fm, r.position.x + 18.0, r.position.y + 25.0, 11, if selected { accent() } else { dim() }, &label);
+        if selected {
+            let lab = "ВЫБРАНО";
+            let tw = measure(&fm, 10, lab) + 16.0;
+            let tr = rect(r.position.x + r.size.x - tw - 14.0, r.position.y + 12.0, tw, 20.0);
+            c.draw_rect(tr, ca(0.30, 0.88, 1.0, 0.16));
+            c.draw_rect_ex(tr, ca(0.30, 0.88, 1.0, 0.6)).filled(false).width(1.0).antialiased(false).done();
+            text_c(c, &fm, tr.position.x + tw * 0.5, tr.position.y + 10.0, 10, accent(), lab);
+        }
+        text_l(c, &fh, r.position.x + 18.0, r.position.y + 52.0, 23, if selected { accent() } else { text_col() }, id.name());
+        let fb2 = fb.clone();
+        let _ = text_wrap(c, &fb2, r.position.x + 18.0, r.position.y + 65.0, r.size.x - 36.0, 13, 16.5, if selected { muted() } else { dim() }, id.desc());
+    }
+    app.zones.push(Zone { rect: r, action: UiAction::SelectMap(id) });
+}
 
 // ================================================================== MAIN MENU
 
@@ -25,7 +109,7 @@ pub fn draw_main(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     text_l(c, &fm, x0 + 114.0, top + 98.0, 15, muted(), "АИМ-ТРЕНАЖЁР  ·  PVP-ДУЭЛИ  ·  RUST + GODOT 4");
 
     // version chip top-right
-    let cpu = truncate(&fm, 13, "RADMIN VPN READY  ·  v1.0", 420.0);
+    let cpu = truncate(&fm, 13, "RADMIN VPN READY  ·  v1.2  ·  5 КАРТ", 460.0);
     let cw = measure(&fm, 13, &cpu) + 26.0;
     let cr = rect(s.x - x0 - cw - 16.0, top + 24.0, cw, 30.0);
     c.draw_rect(cr, ca(0.04, 0.065, 0.11, 0.8));
@@ -93,20 +177,21 @@ pub fn draw_main(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         let rows = [
             ("W A S D", "Перемещение"),
             ("МЫШЬ", "Прицеливание"),
+            ("ПРОБЕЛ", "Прыжок"),
             ("ЛКМ", "Выстрел"),
             ("ESC", "Пауза / назад"),
             ("ENTER", "Чат в лобби"),
             ("F11", "Полный экран"),
         ];
-        let mut ry = c1.position.y + 72.0;
+        let mut ry = c1.position.y + 64.0;
         for (k, d) in rows.iter() {
             let kw = measure(&fm, 13, k).max(52.0) + 20.0;
-            let kr = rect(c1.position.x + 26.0, ry, kw, 28.0);
+            let kr = rect(c1.position.x + 26.0, ry, kw, 26.0);
             c.draw_rect(kr, ca(0.07, 0.11, 0.18, 0.95));
             c.draw_rect_ex(kr, ca(0.55, 0.65, 0.82, 0.4)).filled(false).width(1.0).antialiased(false).done();
-            text_c(c, &fm, kr.position.x + kw * 0.5, ry + 14.0, 13, text_col(), k);
-            text_l(c, &fb, c1.position.x + 26.0 + 120.0, ry + 19.0, 17, muted(), d);
-            ry += 34.0;
+            text_c(c, &fm, kr.position.x + kw * 0.5, ry + 13.0, 13, text_col(), k);
+            text_l(c, &fb, c1.position.x + 26.0 + 120.0, ry + 18.0, 17, muted(), d);
+            ry += 30.0;
         }
 
         // friends card
@@ -123,7 +208,7 @@ pub fn draw_main(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         ];
         let mut sy = c2.position.y + 78.0;
         for (n, t) in steps.iter() {
-            c.draw_circle(v2(c2.position.x + 42.0, sy + 2.0), 13.0, ca(1.0, 0.80, 0.34, 0.2));
+            c.draw_circle(v2(c2.position.x + 42.0, sy + 2.0), 13.0, ca(0.66, 0.85, 1.0, 0.2));
             text_c(c, &fm, c2.position.x + 42.0, sy + 2.0, 13, gold(), n);
             let fb2 = fb.clone();
             let ny = text_wrap(c, &fb2, c2.position.x + 66.0, sy - 8.0, rw - 94.0, 15, 20.0, muted(), t);
@@ -142,18 +227,19 @@ pub fn draw_main(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
 pub fn draw_solo(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     sub_header(app, c, s, "СОЛО-ТРЕНИРОВКА", "ВЫБЕРИТЕ РЕЖИМ И ДЛИТЕЛЬНОСТЬ", UiAction::GotoMain, "НАЗАД");
     let x0 = ((s.x - 1440.0) * 0.5).max(24.0);
-    let ft = app.f_title.clone();
     let fh = app.f_head.clone();
     let fb = app.f_body.clone();
     let fm = app.f_mono.clone();
 
-    // mode cards 2x2
-    let card_w = 424.0;
-    let card_h = 232.0;
-    let gx = 32.0;
-    let gy = 26.0;
+    // ---------------------------------------------------------- modes: 2x2 cards + unlimited banner
     let start_y = 132.0;
-    for (i, mode) in Mode::ALL.iter().enumerate() {
+    let card_w = 424.0;
+    let gx = 32.0;
+    let gy = 12.0;
+    let banner_h = 76.0;
+    let panel_h = 490.0;
+    let card_h = (panel_h - banner_h - gy * 2.0) * 0.5;
+    for (i, mode) in Mode::ALL.iter().take(4).enumerate() {
         let col = (i % 2) as f32;
         let row = (i / 2) as f32;
         let r = rect(x0 + col * (card_w + gx), start_y + row * (card_h + gy), card_w, card_h);
@@ -178,106 +264,214 @@ pub fn draw_solo(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
             corner_ticks(c, r.grow(3.0), colr, 14.0, 2.0);
         }
         // number
-        text_l(c, &fm, r.position.x + 26.0, r.position.y + 40.0, 13, ca(colr.r, colr.g, colr.b, 0.85), &format!("РЕЖИМ {:02}", i + 1));
+        text_l(c, &fm, r.position.x + 24.0, r.position.y + 30.0, 12, ca(colr.r, colr.g, colr.b, 0.85), &format!("РЕЖИМ {:02}", i + 1));
         if selected {
             let lab = "ВЫБРАНО";
-            let tw = measure(&fb, 14, lab) + 18.0;
-            let tr = rect(r.position.x + r.size.x - tw - 22.0, r.position.y + 24.0, tw, 26.0);
+            let tw = measure(&fb, 13, lab) + 16.0;
+            let tr = rect(r.position.x + r.size.x - tw - 20.0, r.position.y + 16.0, tw, 24.0);
             c.draw_rect(tr, ca(colr.r, colr.g, colr.b, 0.18));
             c.draw_rect_ex(tr, ca(colr.r, colr.g, colr.b, 0.7)).filled(false).width(1.0).antialiased(false).done();
-            text_c(c, &fb, tr.position.x + tw * 0.5, tr.position.y + 13.0, 14, colr, lab);
+            text_c(c, &fb, tr.position.x + tw * 0.5, tr.position.y + 12.0, 13, colr, lab);
         }
         // name
         let fh_c = fh.clone();
-        text_l(c, &fh_c, r.position.x + 26.0, r.position.y + 84.0, 32, if selected { colr } else { text_col() }, mode.name());
+        text_l(c, &fh_c, r.position.x + 24.0, r.position.y + 68.0, 30, if selected { colr } else { text_col() }, mode.name());
         // desc
         let fb_c = fb.clone();
-        let y2 = text_wrap(c, &fb_c, r.position.x + 26.0, r.position.y + 106.0, card_w - 52.0, 16, 22.0, muted(), mode.desc());
-        let _ = y2;
+        let _ = text_wrap(c, &fb_c, r.position.x + 24.0, r.position.y + 88.0, card_w - 48.0, 14, 18.0, muted(), mode.desc());
         // best score
         let best = app.best_for_mode(*mode, app.duration);
-        let by = r.position.y + card_h - 46.0;
-        c.draw_rect(rect(r.position.x + 26.0, by - 22.0, card_w - 52.0, 1.0), ca(0.5, 0.6, 0.78, 0.18));
-        text_l(c, &fm, r.position.x + 26.0, by + 4.0, 12, dim(), &format!("ЛУЧШИЙ СЧЁТ · {} СЕК", app.duration));
+        let by = r.position.y + card_h - 38.0;
+        c.draw_rect(rect(r.position.x + 24.0, by - 23.0, card_w - 48.0, 1.0), ca(0.5, 0.6, 0.78, 0.18));
+        text_l(c, &fm, r.position.x + 24.0, by + 3.0, 11, dim(), &format!("ЛУЧШИЙ СЧЁТ · {} СЕК", app.duration));
         let btxt = match best {
             Some(b) => format!("{}", b),
             None => "—".to_string(),
         };
         let fh_d = fh.clone();
-        text_r(c, &fh_d, r.position.x + card_w - 26.0, by, 24, if best.is_some() { gold() } else { dim() }, &btxt);
+        text_r(c, &fh_d, r.position.x + card_w - 24.0, by, 24, if best.is_some() { gold() } else { dim() }, &btxt);
         app.zones.push(Zone { rect: r, action: UiAction::SelectMode(*mode) });
     }
 
-    // right panel
+    // unlimited mode banner (5th mode)
+    let unlim = Mode::Unlimited;
+    let ur = rect(x0, start_y + 2.0 * (card_h + gy), card_w * 2.0 + gx, banner_h);
+    {
+        let selected = app.mode == unlim;
+        let hover = inside(ur, app.mouse_pos);
+        let colr = mode_color(unlim);
+        let fill = if selected {
+            ca(0.09, 0.14, 0.22, 0.96)
+        } else if hover {
+            ca(0.06, 0.09, 0.155, 0.93)
+        } else {
+            ca(0.03, 0.044, 0.078, 0.88)
+        };
+        c.draw_rect(ur, fill);
+        if selected {
+            c.draw_rect(rect(ur.position.x, ur.position.y, ur.size.x, 4.0), colr);
+            c.draw_rect(rect(ur.position.x, ur.position.y, 5.0, ur.size.y), colr);
+        }
+        let bc = if selected { colr } else if hover { ca(colr.r, colr.g, colr.b, 0.65) } else { ca(0.5, 0.6, 0.78, 0.24) };
+        c.draw_rect_ex(ur, bc).filled(false).width(if selected { 2.0 } else { 1.0 }).antialiased(false).done();
+        if selected {
+            corner_ticks(c, ur.grow(3.0), colr, 14.0, 2.0);
+        }
+        let tag = if selected { "РЕЖИМ 05  ·  ВЫБРАНО" } else { "РЕЖИМ 05" };
+        text_l(c, &fm, ur.position.x + 24.0, ur.position.y + 23.0, 11, ca(colr.r, colr.g, colr.b, 0.9), tag);
+        text_l(c, &fh, ur.position.x + 24.0, ur.position.y + 56.0, 27, if selected { colr } else { text_col() }, unlim.name());
+        let name_w = measure(&fh, 27, unlim.name());
+        let desc_x = ur.position.x + 24.0 + name_w + 26.0;
+        let desc_w = (ur.position.x + ur.size.x - 196.0) - desc_x;
+        let fb_c = fb.clone();
+        let _ = text_wrap(c, &fb_c, desc_x, ur.position.y + 26.0, desc_w.max(120.0), 13, 17.0, muted(), unlim.desc());
+        let best = app.best_for_mode(unlim, app.duration);
+        text_r(c, &fm, ur.position.x + ur.size.x - 24.0, ur.position.y + 25.0, 10, dim(), "ЛУЧШИЙ СЧЁТ · БЕЗ ЛИМИТА");
+        let btxt = match best {
+            Some(b) => format!("{}", b),
+            None => "—".to_string(),
+        };
+        text_r(c, &fh, ur.position.x + ur.size.x - 24.0, ur.position.y + 53.0, 24, if best.is_some() { gold() } else { dim() }, &btxt);
+        app.zones.push(Zone { rect: ur, action: UiAction::SelectMode(unlim) });
+    }
+
+    // ---------------------------------------------------------- right panel
     let px = x0 + card_w * 2.0 + gx + 32.0;
     let pw = s.x - px - x0;
-    let pr = rect(px, start_y, pw, card_h * 2.0 + gy);
-    panel(c, pr, accent(), 0.9);
+    let pr = rect(px, start_y, pw, panel_h);
+    let pcol = if app.mode.endless() { mode_color(app.mode) } else { accent() };
+    panel(c, pr, pcol, 0.9);
     let ix = pr.position.x + 30.0;
     let iw = pr.size.x - 60.0;
-    let mut y = pr.position.y + 24.0;
-    text_l(c, &fh, ix, y + 18.0, 21, text_col(), "ДЛИТЕЛЬНОСТЬ МАТЧА");
-    c.draw_rect(rect(ix, y + 30.0, 46.0, 3.0), accent());
-    y += 42.0;
-    let bw = (iw - 20.0) / 3.0;
-    for (i, d) in [30u16, 60, 120].iter().enumerate() {
-        let r = rect(ix + i as f32 * (bw + 10.0), y, bw, 48.0);
-        let sel = app.duration == *d;
-        button(app, c, r, &format!("{} СЕК", d), UiAction::SelectDuration(*d), if sel { Btn::Primary } else { Btn::Secondary });
+    let top = pr.position.y;
+    let y_best;
+
+    if app.mode.endless() {
+        let colr = mode_color(Mode::Unlimited);
+        let mut y = top + 24.0;
+        text_l(c, &fh, ix, y + 18.0, 21, text_col(), "РЕЖИМ БЕЗ ОГРАНИЧЕНИЙ");
+        c.draw_rect(rect(ix, y + 28.0, 46.0, 3.0), colr);
+        y += 48.0;
+        let fb_c = fb.clone();
+        let _ = text_wrap(
+            c,
+            &fb_c,
+            ix,
+            y,
+            iw,
+            13,
+            17.0,
+            muted(),
+            "Матч без таймера: время идёт вверх, цели возрождаются бесконечно. Пауза → «Завершить матч» сохранит рекорд.",
+        );
+        // enemy speed
+        let sel_sp = clamp_unlim_speed(app.profile.unlim_speed);
+        let sel_sz = clamp_unlim_size(app.profile.unlim_size);
+        text_l(c, &fh, ix, top + 126.0, 15, text_col(), "СКОРОСТЬ ВРАГОВ");
+        text_r(c, &fh, ix + iw, top + 126.0, 15, colr, &mult_label(UNLIM_SPEEDS[sel_sp]));
+        let sgap = 8.0;
+        let sbw = (iw - sgap * (UNLIM_SPEEDS.len() - 1) as f32) / UNLIM_SPEEDS.len() as f32;
+        for (i, m) in UNLIM_SPEEDS.iter().enumerate() {
+            let r = rect(ix + i as f32 * (sbw + sgap), top + 136.0, sbw, 38.0);
+            button(app, c, r, &mult_label(*m), UiAction::SelectUnlimSpeed(i), if i == sel_sp { Btn::Primary } else { Btn::Secondary });
+        }
+        text_l(c, &fm, ix, top + 190.0, 11, dim(), "Множитель скорости перемещения целей");
+        // enemy size
+        text_l(c, &fh, ix, top + 216.0, 15, text_col(), "РАЗМЕР ВРАГОВ");
+        text_r(c, &fh, ix + iw, top + 216.0, 15, colr, &mult_label(UNLIM_SIZES[sel_sz]));
+        let zgap = 8.0;
+        let zbw = (iw - zgap * (UNLIM_SIZES.len() - 1) as f32) / UNLIM_SIZES.len() as f32;
+        for (i, m) in UNLIM_SIZES.iter().enumerate() {
+            let r = rect(ix + i as f32 * (zbw + zgap), top + 226.0, zbw, 38.0);
+            button(app, c, r, &mult_label(*m), UiAction::SelectUnlimSize(i), if i == sel_sz { Btn::Primary } else { Btn::Secondary });
+        }
+        text_l(c, &fm, ix, top + 280.0, 11, dim(), "Множитель модели, головы и зоны поражения");
+        c.draw_rect(rect(ix, top + 294.0, iw, 1.0), ca(0.5, 0.6, 0.78, 0.2));
+        text_l(c, &fm, ix, top + 312.0, 12, muted(), "ТЕЛО +20  ·  ГОЛОВА +60  ·  УСТРАНЕНИЕ +50");
+        text_l(c, &fm, ix, top + 332.0, 11, dim(), "ХИТБОКСЫ И МОДЕЛЬ РАСТУТ ВМЕСТЕ С РАЗМЕРОМ");
+        y_best = top + 364.0;
+    } else {
+        let mut y = top + 24.0;
+        text_l(c, &fh, ix, y + 18.0, 21, text_col(), "ДЛИТЕЛЬНОСТЬ МАТЧА");
+        c.draw_rect(rect(ix, y + 30.0, 46.0, 3.0), accent());
+        y += 42.0;
+        let bw = (iw - 20.0) / 3.0;
+        for (i, d) in [30u16, 60, 120].iter().enumerate() {
+            let r = rect(ix + i as f32 * (bw + 10.0), y, bw, 48.0);
+            let sel = app.duration == *d;
+            button(app, c, r, &format!("{} СЕК", d), UiAction::SelectDuration(*d), if sel { Btn::Primary } else { Btn::Secondary });
+        }
+        y += 68.0;
+        text_l(c, &fh, ix, y + 4.0, 21, text_col(), "ПРАВИЛА");
+        c.draw_rect(rect(ix, y + 16.0, 46.0, 3.0), accent());
+        y += 34.0;
+        let rules = [
+            ("ЦЕЛЬ", "Тело-капсула и крупная голова-шар. 100 HP."),
+            ("ТЕЛО", "+20 урона. Пять попаданий в тело — устранение."),
+            ("ГОЛОВА", "+60 урона. Два попадания в голову — устранение."),
+            ("БОНУС", "+50 очков за устранение цели."),
+            ("СЕРИЯ", "Каждое устранение повышает серию за матч."),
+        ];
+        for (k, v) in rules.iter() {
+            let kr = rect(ix, y, 86.0, 26.0);
+            c.draw_rect(kr, ca(0.30, 0.88, 1.0, 0.12));
+            c.draw_rect_ex(kr, ca(0.30, 0.88, 1.0, 0.45)).filled(false).width(1.0).antialiased(false).done();
+            text_c(c, &fm, kr.position.x + 43.0, y + 13.0, 12, accent(), k);
+            text_l(c, &fb, ix + 102.0, y + 18.0, 16, muted(), v);
+            y += 33.0;
+        }
+        y += 4.0;
+        c.draw_rect(rect(ix, y, iw, 1.0), ca(0.5, 0.6, 0.78, 0.2));
+        y += 26.0;
+        y_best = y;
     }
-    y += 68.0;
-    text_l(c, &fh, ix, y + 4.0, 21, text_col(), "ПРАВИЛА");
-    c.draw_rect(rect(ix, y + 16.0, 46.0, 3.0), accent());
-    y += 34.0;
-    let rules = [
-        ("ЦЕЛЬ", "Тело-капсула и крупная голова-шар. 100 HP."),
-        ("ТЕЛО", "+20 урона. Пять попаданий в тело — устранение."),
-        ("ГОЛОВА", "+60 урона. Два попадания в голову — устранение."),
-        ("БОНУС", "+50 очков за устранение цели."),
-        ("СЕРИЯ", "Каждое устранение повышает серию за матч."),
-    ];
-    for (k, v) in rules.iter() {
-        let kr = rect(ix, y, 86.0, 26.0);
-        c.draw_rect(kr, ca(0.30, 0.88, 1.0, 0.12));
-        c.draw_rect_ex(kr, ca(0.30, 0.88, 1.0, 0.45)).filled(false).width(1.0).antialiased(false).done();
-        text_c(c, &fm, kr.position.x + 43.0, y + 13.0, 12, accent(), k);
-        text_l(c, &fb, ix + 102.0, y + 18.0, 16, muted(), v);
-        y += 33.0;
-    }
+
     // best record summary line
-    y += 4.0;
-    c.draw_rect(rect(ix, y, iw, 1.0), ca(0.5, 0.6, 0.78, 0.2));
-    y += 26.0;
+    let eff_dur = if app.mode.endless() { 0 } else { app.duration };
     let best_entry = app
         .profile
         .records
         .iter()
-        .filter(|r| r.mode == app.mode.key() && r.duration == app.duration)
+        .filter(|r| r.mode == app.mode.key() && r.duration == eff_dur)
         .max_by_key(|r| r.score)
         .cloned();
-    text_l(c, &fm, ix, y, 12, dim(), "ЛУЧШИЙ РЕЗУЛЬТАТ");
+    text_l(c, &fm, ix, y_best, 12, dim(), "ЛУЧШИЙ РЕЗУЛЬТАТ");
     match best_entry {
         Some(b) => {
             let txt = truncate(&fm, 14, &format!("{}  ·  {:.1}%  ·  {} УБ.", b.score, b.accuracy, b.kills), iw - 170.0);
-            text_r(c, &fm, ix + iw, y, 14, gold(), &txt);
+            text_r(c, &fm, ix + iw, y_best, 14, gold(), &txt);
         }
         None => {
-            text_r(c, &fb, ix + iw, y, 14, dim(), "Пока нет результата — установите первый!");
+            text_r(c, &fb, ix + iw, y_best, 14, dim(), "Пока нет результата — установите первый!");
         }
     }
     // start button
     let br = rect(pr.position.x + 26.0, pr.position.y + pr.size.y - 100.0, pr.size.x - 52.0, 60.0);
-    button(app, c, br, "НАЧАТЬ ТРЕНИРОВКУ", UiAction::StartSolo, Btn::Primary);
+    let start_label = if app.mode.endless() { "НАЧАТЬ БЕСКОНЕЧНЫЙ МАТЧ" } else { "НАЧАТЬ ТРЕНИРОВКУ" };
+    button(app, c, br, start_label, UiAction::StartSolo, Btn::Primary);
     text_c(c, &fm, pr.position.x + pr.size.x * 0.5, br.position.y + 82.0, 12, dim(), "ENTER — СТАРТ  ·  ESC — НАЗАД");
+
+    // map picker: 5 compact tiles in one row
+    let map_head_y = 650.0;
+    text_l(c, &fh, x0 + 2.0, map_head_y, 20, text_col(), "КАРТА");
+    c.draw_rect(rect(x0 + 2.0, map_head_y + 8.0, 46.0, 3.0), accent());
+    text_r(c, &fm, x0 + 1438.0, map_head_y - 4.0, 11, dim(), "ВЫБЕРИТЕ АРЕНУ  ·  ОДНА КАРТА ДЛЯ СОЛО И PVP-ЛОББИ");
+    let mt_gap = 10.0;
+    let mt_w = (1440.0 - mt_gap * 4.0) / 5.0;
+    let mt_y = 670.0;
+    let mt_h = 88.0;
+    for (i, id) in MapId::ALL.iter().enumerate() {
+        let r = rect(x0 + i as f32 * (mt_w + mt_gap), mt_y, mt_w, mt_h);
+        map_tile(app, c, r, *id, true);
+    }
 
     // bottom sensitivity strip
     let fh_s = &fm;
-    text_l(c, fh_s, x0, start_y + card_h * 2.0 + gy + 32.0, 13, dim(), &format!(
+    text_l(c, fh_s, x0, 798.0, 13, dim(), &format!(
         "ЧУВСТВИТЕЛЬНОСТЬ: {} СМ/360°  ·  {} DPI  ·  FOV {}  ·  ИЗМЕНИТЬ В НАСТРОЙКАХ",
         fmt_num(app.profile.cm360), fmt_num(app.profile.dpi), fmt_num(app.profile.fov)
     ));
-    let _ = ft;
-    let _ = s;
+    text_l(c, fh_s, x0, s.y - 24.0, 12, ca(0.55, 0.63, 0.78, 0.55), "ORB ARENA  ·  WASD — ДВИЖЕНИЕ  ·  ПРОБЕЛ — ПРЫЖОК  ·  ЛКМ — ОГОНЬ");
 }
 
 // ================================================================== HOST SETUP
@@ -288,95 +482,116 @@ pub fn draw_host_setup(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     let fh = app.f_head.clone();
     let fb = app.f_body.clone();
     let fm = app.f_mono.clone();
-    let top = 122.0;
-    let ph = 740.0;
+    let top = 110.0;
+    let ph = 772.0;
 
-    // ---------------- left panel
-    let lr = rect(x0, top, 620.0, ph);
+    // ---------------- left panel: lobby settings + map picker
+    let lw = 760.0;
+    let lr = rect(x0, top, lw, ph);
     panel(c, lr, accent(), 0.92);
-    let ix = lr.position.x + 30.0;
-    let iw = lr.size.x - 60.0;
-    text_l(c, &fh, ix, top + 42.0, 20, text_col(), "НАСТРОЙКИ ЛОББИ");
-    c.draw_rect(rect(ix, top + 54.0, 46.0, 3.0), accent());
+    let ix = lr.position.x + 28.0;
+    let iw = lw - 56.0;
+    text_l(c, &fh, ix, top + 38.0, 20, text_col(), "НАСТРОЙКИ ЛОББИ");
+    c.draw_rect(rect(ix, top + 50.0, 46.0, 3.0), accent());
 
-    let name_r = rect(ix, top + 98.0, iw, 52.0);
+    let name_r = rect(ix, top + 78.0, iw, 50.0);
     labeled_field(app, c, "ВАШ НИК", "", name_r, Focus::Name, "Введите ник");
 
-    let port_r = rect(ix, top + 194.0, 180.0, 52.0);
+    let port_r = rect(ix, top + 160.0, 180.0, 48.0);
     labeled_field(app, c, "ПОРТ", "", port_r, Focus::Port, "25565");
     let hint_x = ix + 200.0;
-    let hint_w = lr.position.x + lr.size.x - 26.0 - hint_x;
-    let hint_y = text_wrap(c, &fb, hint_x, top + 204.0, hint_w, 13, 18.5, muted(), "По умолчанию 25565. Друзья должны указать тот же порт.");
-    text_wrap(c, &fb, hint_x, hint_y + 4.0, hint_w, 12, 17.0, dim(), "Порт должен быть свободен и разрешён в брандмауэре.");
+    let hint_w = ix + iw - hint_x;
+    let hint_y = text_wrap(c, &fb, hint_x, top + 160.0, hint_w, 13, 18.0, muted(), "По умолчанию 25565. Друзья должны указать тот же порт.");
+    text_wrap(c, &fb, hint_x, hint_y + 2.0, hint_w, 12, 17.0, dim(), "Порт должен быть свободен и разрешён в брандмауэре.");
 
-    text_l(c, &fh, ix, top + 304.0, 20, text_col(), "ФОРМАТ МАТЧА");
-    c.draw_rect(rect(ix, top + 316.0, 46.0, 3.0), accent2());
-    let fr = rect(ix, top + 334.0, iw, 138.0);
-    c.draw_rect(fr, ca(1.0, 0.36, 0.64, 0.08));
-    c.draw_rect_ex(fr, ca(1.0, 0.36, 0.64, 0.38)).filled(false).width(1.0).antialiased(false).done();
+    text_l(c, &fh, ix, top + 244.0, 20, text_col(), "ФОРМАТ МАТЧА");
+    c.draw_rect(rect(ix, top + 254.0, 46.0, 3.0), accent2());
+    let fr = rect(ix, top + 262.0, iw, 82.0);
+    c.draw_rect(fr, ca(0.30, 0.55, 1.0, 0.08));
+    c.draw_rect_ex(fr, ca(0.30, 0.55, 1.0, 0.38)).filled(false).width(1.0).antialiased(false).done();
     c.draw_rect(rect(fr.position.x, fr.position.y, 4.0, fr.size.y), accent2());
-    text_l(c, &fh, ix + 20.0, top + 366.0, 20, accent2(), "PVP-ПЕРЕСТРЕЛКА  ·  БЕЗ БОТОВ");
     let fb_fmt = fb.clone();
-    text_wrap(
+    text_l(c, &fh, ix + 18.0, top + 288.0, 18, accent2(), "PVP-ПЕРЕСТРЕЛКА  ·  БЕЗ БОТОВ");
+    let _ = text_wrap(
         c,
         &fb_fmt,
-        ix + 20.0,
-        top + 388.0,
-        iw - 40.0,
-        14,
-        20.0,
+        ix + 18.0,
+        top + 312.0,
+        iw - 36.0,
+        13,
+        17.0,
         muted(),
         "Только живые игроки: 100 HP, тело +20, голова +60. Возрождение через 1.6 с и 1 с защиты после спавна. Побеждает лучший счёт за отведённое время.",
     );
 
-    text_l(c, &fh, ix, top + 496.0, 20, text_col(), "ДЛИТЕЛЬНОСТЬ");
-    c.draw_rect(rect(ix, top + 508.0, 46.0, 3.0), accent());
+    text_l(c, &fh, ix, top + 378.0, 20, text_col(), "ДЛИТЕЛЬНОСТЬ");
+    c.draw_rect(rect(ix, top + 390.0, 46.0, 3.0), accent());
     let dw = (iw - 20.0) / 3.0;
     for (i, d) in [30u16, 60, 120].iter().enumerate() {
-        let r = rect(ix + i as f32 * (dw + 10.0), top + 526.0, dw, 48.0);
+        let r = rect(ix + i as f32 * (dw + 10.0), top + 398.0, dw, 46.0);
         button(app, c, r, &format!("{} СЕК", d), UiAction::SelectDuration(*d), if app.duration == *d { Btn::Primary } else { Btn::Secondary });
     }
 
-    let create_r = rect(ix, top + ph - 150.0, iw, 62.0);
-    button(app, c, create_r, "СОЗДАТЬ ЛОББИ", UiAction::CreateLobby, Btn::Primary);
-    text_c(c, &fm, lr.position.x + lr.size.x * 0.5, top + ph - 62.0, 12, dim(), "ВЫ ПЕРЕЙДЁТЕ В ЛОББИ, ГДЕ ДРУЗЬЯ СМОГУТ ПОДКЛЮЧИТЬСЯ");
+    text_l(c, &fh, ix, top + 480.0, 20, text_col(), "КАРТА МАТЧА");
+    c.draw_rect(rect(ix, top + 490.0, 46.0, 3.0), accent());
+    text_r(c, &fm, ix + iw, top + 476.0, 11, dim(), "ВЫБОР ХОСТА  ·  ВИДЕН ВСЕМ В ЛОББИ");
+    let mut y = top + 502.0;
+    let row1_w = (iw - 16.0) / 3.0;
+    let row2_w = (iw - 8.0) / 2.0;
+    let dense_h = 62.0;
+    for (i, id) in MapId::ALL.iter().enumerate() {
+        let r = if i < 3 {
+            rect(ix + i as f32 * (row1_w + 8.0), y, row1_w, dense_h)
+        } else {
+            rect(ix + (i - 3) as f32 * (row2_w + 8.0), y + dense_h + 8.0, row2_w, dense_h)
+        };
+        map_tile(app, c, r, *id, true);
+    }
+    y += dense_h * 2.0 + 8.0;
 
-    // ---------------- right panel
-    let rx = x0 + 644.0;
-    let rw = s.x - rx - x0;
+    let create_r = rect(ix, y + 14.0, iw, 58.0);
+    button(app, c, create_r, "СОЗДАТЬ ЛОББИ", UiAction::CreateLobby, Btn::Primary);
+    text_c(c, &fm, lr.position.x + lr.size.x * 0.5, top + 752.0, 12, dim(), "ВЫ ПЕРЕЙДЁТЕ В ЛОББИ, ГДЕ ДРУЗЬЯ СМОГУТ ПОДКЛЮЧИТЬСЯ");
+
+    // ---------------- right panel: Radmin VPN address + steps
+    let rx = x0 + 784.0;
+    let rw = 1440.0 - 784.0;
     let rr = rect(rx, top, rw, ph);
     panel(c, rr, gold(), 0.92);
-    let jx = rr.position.x + 30.0;
-    let jw = rr.size.x - 60.0;
-    text_l(c, &fh, jx, top + 42.0, 20, text_col(), "ВАШ IP В RADMIN VPN");
-    c.draw_rect(rect(jx, top + 54.0, 46.0, 3.0), gold());
-    text_l(c, &fb, jx, top + 82.0, 15, muted(), "Нажмите на адрес, чтобы скопировать его и отправить друзьям.");
+    let jx = rr.position.x + 28.0;
+    let jw = rw - 56.0;
+    text_l(c, &fh, jx, top + 38.0, 20, text_col(), "ВАШ IP В RADMIN VPN");
+    c.draw_rect(rect(jx, top + 50.0, 46.0, 3.0), gold());
+    text_l(c, &fb, jx, top + 78.0, 15, muted(), "Нажмите на адрес, чтобы скопировать его и отправить друзьям.");
 
-    let mut iy = top + 100.0;
+    let mut iy = top + 96.0;
     let ips: Vec<(String, String)> = app.local_ips.clone();
-    for (ip, adapter) in ips.iter().take(5) {
+    for (ip, adapter) in ips.iter().take(4) {
         let r = rect(jx, iy, jw, 54.0);
         let hover = inside(r, app.mouse_pos);
         c.draw_rect(r, if hover { ca(0.09, 0.13, 0.21, 0.96) } else { ca(0.05, 0.075, 0.12, 0.9) });
-        c.draw_rect_ex(r, if hover { gold() } else { ca(1.0, 0.80, 0.34, 0.35) }).filled(false).width(if hover { 2.0 } else { 1.0 }).antialiased(false).done();
+        c.draw_rect_ex(r, if hover { gold() } else { ca(0.66, 0.85, 1.0, 0.35) }).filled(false).width(if hover { 2.0 } else { 1.0 }).antialiased(false).done();
         c.draw_circle(v2(r.position.x + 28.0, iy + 27.0), 6.0, gold());
-        text_l(c, &fm, r.position.x + 48.0, iy + 33.0, 21, text_col(), ip);
-        let ad = truncate(&fb, 14, adapter, jw - 300.0);
-        text_l(c, &fb, r.position.x + 48.0, iy + 48.0, 11, dim(), &ad);
-        let btn_r = rect(r.position.x + r.size.x - 148.0, iy + 11.0, 132.0, 32.0);
-        c.draw_rect(btn_r, ca(1.0, 0.80, 0.34, if hover { 0.95 } else { 0.16 }));
-        c.draw_rect_ex(btn_r, ca(1.0, 0.80, 0.34, 0.7)).filled(false).width(1.0).antialiased(false).done();
-        text_c(c, &fm, btn_r.position.x + 66.0, iy + 27.0, 12, if hover { dark_text() } else { gold() }, "КОПИРОВАТЬ");
+        text_l(c, &fm, r.position.x + 48.0, iy + 31.0, 21, text_col(), ip);
+        let ad = truncate(&fb, 14, adapter, jw - 270.0);
+        text_l(c, &fb, r.position.x + 48.0, iy + 47.0, 11, dim(), &ad);
+        let btn_r = rect(r.position.x + r.size.x - 136.0, iy + 11.0, 122.0, 32.0);
+        c.draw_rect(btn_r, ca(0.66, 0.85, 1.0, if hover { 0.95 } else { 0.16 }));
+        c.draw_rect_ex(btn_r, ca(0.66, 0.85, 1.0, 0.7)).filled(false).width(1.0).antialiased(false).done();
+        text_c(c, &fm, btn_r.position.x + 61.0, iy + 27.0, 12, if hover { dark_text() } else { gold() }, "КОПИРОВАТЬ");
         app.zones.push(Zone { rect: r, action: UiAction::CopyIp(ip.clone()) });
-        iy += 62.0;
+        iy += 60.0;
     }
-    if ips.len() <= 1 {
-        text_l(c, &fb, jx, iy + 6.0, 14, dim(), "Radmin VPN не обнаружен? Установите его и подключитесь к сети — адрес появится здесь.");
+    if ips.is_empty() {
+        text_l(c, &fb, jx, iy + 14.0, 14, dim(), "Radmin VPN не обнаружен? Установите его и подключитесь к сети — адрес появится здесь.");
         iy += 28.0;
+    } else if ips.len() == 1 {
+        text_l(c, &fb, jx, iy + 8.0, 14, dim(), "Если Radmin VPN не обнаружен — установите его и подключитесь к сети.");
+        iy += 26.0;
     }
 
     // steps
-    let sy0 = iy + 24.0;
+    let sy0 = iy + 22.0;
     c.draw_rect(rect(jx, sy0 - 14.0, jw, 1.0), ca(0.5, 0.6, 0.78, 0.22));
     text_l(c, &fh, jx, sy0 + 18.0, 20, text_col(), "КАК ИГРАТЬ С ДРУЗЬЯМИ");
     c.draw_rect(rect(jx, sy0 + 30.0, 46.0, 3.0), gold());
@@ -387,17 +602,17 @@ pub fn draw_host_setup(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         ("4", "Друзья выбирают «Подключиться», вводят IP и порт, затем отмечают готовность."),
         ("5", "В лобби нажмите «Начать матч». Это PvP-перестрелка без ботов; после финиша можно вернуться в лобби и сыграть ещё."),
     ];
-    let mut sy = sy0 + 50.0;
+    let mut sy = sy0 + 48.0;
     for (n, t) in steps.iter() {
-        c.draw_circle(v2(jx + 16.0, sy + 10.0), 14.0, ca(1.0, 0.80, 0.34, 0.18));
+        c.draw_circle(v2(jx + 16.0, sy + 10.0), 14.0, ca(0.66, 0.85, 1.0, 0.18));
         text_c(c, &fm, jx + 16.0, sy + 10.0, 13, gold(), n);
         let fb2 = fb.clone();
-        let ny = text_wrap(c, &fb2, jx + 42.0, sy - 3.0, jw - 46.0, 15, 21.0, muted(), t);
-        sy = ny + 14.0;
+        let ny = text_wrap(c, &fb2, jx + 42.0, sy - 2.0, jw - 46.0, 15, 21.0, muted(), t);
+        sy = ny + 12.0;
     }
     let note = "Брандмауэр Windows: при первом запуске разрешите доступ к сети (частные сети).";
     let fb3 = fb.clone();
-    text_wrap(c, &fb3, jx, (top + ph - 62.0).max(sy + 4.0), jw, 14, 19.0, ca(1.0, 0.80, 0.34, 0.85), note);
+    let _ = text_wrap(c, &fb3, jx, (top + ph - 58.0).max(sy + 6.0), jw, 14, 19.0, ca(0.66, 0.85, 1.0, 0.85), note);
 }
 
 // ================================================================== JOIN SETUP
@@ -651,8 +866,8 @@ pub fn draw_preview(app: &App, c: &mut Gd<Control>, pv: Rect2, animated: bool) {
     let t = if animated { app.time } else { 0.0 };
     let orbs: [(f32, f32, f32, (f32, f32, f32)); 3] = [
         (-pv.size.x * 0.27, pv.size.y * 0.02, 34.0, (0.30, 0.88, 1.0)),
-        (pv.size.x * 0.26, -pv.size.y * 0.06, 28.0, (1.0, 0.36, 0.64)),
-        (pv.size.x * 0.07, pv.size.y * 0.16, 22.0, (1.0, 0.80, 0.34)),
+        (pv.size.x * 0.26, -pv.size.y * 0.06, 28.0, (0.34, 0.62, 1.0)),
+        (pv.size.x * 0.07, pv.size.y * 0.16, 22.0, (0.66, 0.85, 1.0)),
     ];
     for (i, (ox, oy, rad, col)) in orbs.iter().enumerate() {
         let drift = ((t * 0.9 + i as f32 * 1.7).sin()) * 10.0;
@@ -734,7 +949,7 @@ pub fn draw_records(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     c.draw_rect(hr, ca(0.30, 0.88, 1.0, 0.08));
     c.draw_rect(rect(ix, hy + 40.0, iw, 1.0), ca(0.30, 0.88, 1.0, 0.35));
     text_l(c, &fm, ix + 14.0, hy + 26.0, 12, accent(), "#");
-    text_l(c, &fm, ix + 56.0, hy + 26.0, 12, accent(), "РЕЖИМ");
+    text_l(c, &fm, ix + 56.0, hy + 26.0, 12, accent(), "РЕЖИМ / КАРТА");
     text_l(c, &fm, ix + 252.0, hy + 26.0, 12, accent(), "ДЛИТ.");
     text_r(c, &fm, ix + 492.0, hy + 20.0, 12, accent(), "СЧЁТ");
     text_r(c, &fm, ix + 616.0, hy + 20.0, 12, accent(), "ТОЧНОСТЬ");
@@ -759,7 +974,7 @@ pub fn draw_records(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         for (i, rec) in recs.iter().take(max_rows).enumerate() {
             let r = rect(ix, y, iw, row_h);
             if i == 0 {
-                c.draw_rect(r, ca(1.0, 0.80, 0.34, 0.09));
+                c.draw_rect(r, ca(0.66, 0.85, 1.0, 0.09));
                 c.draw_rect(rect(ix, y, 3.0, row_h), gold());
             } else if i % 2 == 1 {
                 c.draw_rect(r, ca(0.6, 0.7, 0.9, 0.035));
@@ -772,8 +987,10 @@ pub fn draw_records(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
             let mc = mode_color(mode);
             c.draw_circle(v2(ix + 62.0, cy), 4.0, mc);
             let fb2 = fb.clone();
-            text_l(c, &fb2, ix + 74.0, cy + 6.0, 17, text_col(), mode.name());
-            text_l(c, &fm, ix + 252.0, cy + 5.0, 13, muted(), &format!("{} сек", rec.duration));
+            text_l(c, &fb2, ix + 74.0, cy - 1.0, 15, text_col(), mode.name());
+            text_l(c, &fm, ix + 74.0, cy + 12.0, 10, dim(), MapId::from_id(rec.map).name());
+            let dur_txt = if rec.duration == 0 { "БЕЗ ЛИМИТА".to_string() } else { format!("{} сек", rec.duration) };
+            text_l(c, &fm, ix + 252.0, cy + 5.0, 13, muted(), &dur_txt);
             let fh2 = fh.clone();
             text_r(c, &fh2, ix + 492.0, cy, 19, if i == 0 { gold() } else { text_col() }, &format!("{}", rec.score));
             text_r(c, &fm, ix + 616.0, cy + 5.0, 14, if rec.accuracy >= 70.0 { green() } else { muted() }, &format!("{:.1}%", rec.accuracy));

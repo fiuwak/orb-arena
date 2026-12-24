@@ -31,6 +31,7 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     let mut cx = x0 + 2.0 + measure(&ft, 44, "ЛОББИ") + 22.0;
     cx = chip(c, &fm, cx, 47.0, 13, mc, "PVP  ·  БЕЗ БОТОВ") + 10.0;
     cx = chip(c, &fm, cx, 47.0, 13, accent(), &format!("{} СЕК", app.lobby_duration)) + 10.0;
+    cx = chip(c, &fm, cx, 47.0, 13, gold(), &format!("КАРТА: {}", app.lobby_map.name())) + 10.0;
     if app.in_online {
         let _ = chip(c, &fm, cx, 47.0, 13, green(), "СЕТЬ · RADMIN VPN");
     }
@@ -289,7 +290,7 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         c.draw_circle(v2(cx, cy - 10.0), 100.0, ca(0.03, 0.05, 0.09, 0.98));
         text_c(c, &ft, cx, cy - 10.0, 118 + (pulse * 10.0) as i32, mc, &format!("{}", secs));
         text_c(c, &fh, cx, cy - 158.0, 20, text_col(), "МАТЧ НАЧНЁТСЯ ЧЕРЕЗ");
-        text_c(c, &fm, cx, cy + 128.0, 16, muted(), &format!("PVP  ·  {} СЕК  ·  БЕЗ БОТОВ", app.lobby_duration));
+        text_c(c, &fm, cx, cy + 128.0, 16, muted(), &format!("PVP  ·  {}  ·  {} СЕК  ·  БЕЗ БОТОВ", app.lobby_map.name(), app.lobby_duration));
     }
 }
 
@@ -299,7 +300,7 @@ fn place_color(place: usize) -> Color {
     match place {
         1 => gold(),
         2 => rgb(0.82, 0.87, 0.95),
-        3 => rgb(0.90, 0.58, 0.34),
+        3 => rgb(0.48, 0.72, 1.0),
         _ => dim(),
     }
 }
@@ -327,7 +328,13 @@ pub fn draw_results(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     } else {
         cx = chip(c, &fm, cx, 47.0, 13, mc, &mode.name().to_uppercase()) + 10.0;
     }
-    cx = chip(c, &fm, cx, 47.0, 13, accent(), &format!("{} СЕК", app.results_duration)) + 10.0;
+    let limit_chip = if !online && mode.endless() {
+        "БЕЗ ЛИМИТА".to_string()
+    } else {
+        format!("{} СЕК", app.results_duration)
+    };
+    cx = chip(c, &fm, cx, 47.0, 13, accent(), &limit_chip) + 10.0;
+    cx = chip(c, &fm, cx, 47.0, 13, gold(), &format!("КАРТА: {}", app.results_map.name())) + 10.0;
     let _ = chip(c, &fm, cx, 47.0, 13, if online { accent2() } else { green() }, if online { "ОНЛАЙН-МАТЧ" } else { "СОЛО" });
     draw_logo(c, v2(x0 + 1440.0 - 26.0, 50.0), 22.0, app.time, mc);
     c.draw_rect(rect(x0, 82.0, 1440.0, 1.0), ca(0.45, 0.55, 0.75, 0.28));
@@ -347,7 +354,12 @@ pub fn draw_results(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
             c.draw_circle(v2(cx, r.position.y + 190.0), 128.0, ca(mc.r, mc.g, mc.b, 0.07));
             text_c(c, &fm, cx, r.position.y + 108.0, 14, dim(), "СЧЁТ");
             text_c(c, &ft, cx, r.position.y + 190.0, 112, gold(), &format!("{}", m.score));
-            text_c(c, &fm, cx, r.position.y + 278.0, 14, muted(), &format!("{}  ·  {} СЕК", mode.name().to_uppercase(), app.results_duration));
+            let limit_txt = if mode.endless() {
+                "БЕЗ ЛИМИТА".to_string()
+            } else {
+                format!("{} СЕК", app.results_duration)
+            };
+            text_c(c, &fm, cx, r.position.y + 278.0, 14, muted(), &format!("{}  ·  {}  ·  {}", mode.name(), app.results_map.name(), limit_txt));
             // stat cards
             let stats: [(&str, String, Color); 4] = [
                 ("УБИЙСТВА", format!("{}", m.kills), text_col()),

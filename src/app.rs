@@ -1,14 +1,15 @@
 use crate::audio::AudioKit;
-use crate::map::{MapDef, EYE_HEIGHT, PLAYER_RADIUS};
+use crate::map::{MapDef, MapId, ARENA_HALF, PLAYER_RADIUS};
 use crate::net::{
     list_local_ips, C2S, ClientEvent, ClientNet, HostEvent, HostNet, LobbyPlayer, PlayerBrief,
     PlayerSnap, S2C,
 };
 use crate::save::{self, sanitize_name, Profile, RecordEntry};
 use crate::sim::{
-    aim_dir, damage_for, make_results, mark_dead, pick_respawn, pick_spawn_points, raycast_enemies,
-    raycast_players, spawn_enemies, update_enemies, Enemy, Mode, PlayerState, PlayerStats, ResultRow,
-    Rng, MAX_HP, PVP_INVULN, PVP_RESPAWN_DELAY,
+    aim_dir, clamp_unlim_size, clamp_unlim_speed, damage_for, make_results, mark_dead, pick_respawn,
+    pick_spawn_points, raycast_enemies, raycast_players, spawn_enemies_tuned, update_enemies, Enemy,
+    Mode, PlayerState, PlayerStats, ResultRow, Rng, MAX_HP, PVP_INVULN, PVP_RESPAWN_DELAY,
+    UNLIM_SIZES, UNLIM_SPEEDS,
 };
 use crate::world::World;
 use godot::classes::input::MouseMode;
@@ -62,7 +63,10 @@ pub enum UiAction {
     GotoRecords,
     Quit,
     SelectMode(Mode),
+    SelectMap(MapId),
     SelectDuration(u16),
+    SelectUnlimSpeed(usize),
+    SelectUnlimSize(usize),
     StartSolo,
     CreateLobby,
     JoinLobby,
@@ -77,6 +81,7 @@ pub enum UiAction {
     SettingsBack,
     Resume,
     RestartSolo,
+    FinishSolo,
     PauseLeave,
     ResultsAgain,
     ResultsToLobby,
@@ -212,6 +217,7 @@ pub struct App {
     pub world: World,
     pub audio: AudioKit,
     pub map: MapDef,
+    pub map_id: MapId,
     pub profile: Profile,
     // UI
     pub screen: Screen,
@@ -242,6 +248,7 @@ pub struct App {
     pub in_online: bool,
     pub lobby_players: Vec<LobbyPlayer>,
     pub lobby_duration: u16,
+    pub lobby_map: MapId,
     pub host_name: String,
     pub connecting: bool,
     pub connect_t: f32,
@@ -255,20 +262,24 @@ pub struct App {
     pub game: Option<Game>,
     /// Left mouse button currently held while playing (tracked from input events).
     pub fire_held: bool,
+    /// Space was held on the previous frame (for edge-triggered jumps).
+    pub jump_down: bool,
     // Results
     pub results: Vec<ResultRow>,
     pub results_mode: Mode,
     pub results_duration: u16,
+    pub results_map: MapId,
     pub results_online: bool,
 }
 
 impl App {
     pub fn new(base: &mut Gd<Control>) -> Self {
-        let map = MapDef::new();
+        let profile = save::load_profile();
+        let map_id = MapId::from_id(profile.map);
+        let map = MapDef::from_id(map_id);
         let world = World::new(base, &map);
         let audio = AudioKit::new();
         audio.attach(base);
-        let profile = save::load_profile();
         let f_title = load_font("res://assets/fonts/RussoOne-Regular.ttf");
         let f_head = load_font("res://assets/fonts/Play-Bold.ttf");
         let f_body = load_font("res://assets/fonts/Play-Regular.ttf");
@@ -289,6 +300,7 @@ impl App {
             world,
             audio,
             map,
+            map_id,
             profile,
             screen: Screen::Main,
             mouse_pos: Vector2::new(0.0, 0.0),
@@ -314,8 +326,10 @@ impl App {
             is_host: false,
             in_online: false,
             fire_held: false,
+            jump_down: false,
             lobby_players: Vec::new(),
             lobby_duration: 60,
+            lobby_map: map_id,
             host_name: String::new(),
             connecting: false,
             connect_t: 0.0,
@@ -329,6 +343,7 @@ impl App {
             results: Vec::new(),
             results_mode: Mode::Arena,
             results_duration: 60,
+            results_map: map_id,
             results_online: false,
         }
     }
@@ -341,12 +356,32 @@ impl App {
 
     fn capture_mouse(&mut self) {
         self.fire_held = false;
+        self.jump_down = false;
         Input::singleton().set_mouse_mode(MouseMode::CAPTURED);
     }
 
     fn release_mouse(&mut self) {
         self.fire_held = false;
+        self.jump_down = false;
         Input::singleton().set_mouse_mode(MouseMode::VISIBLE);
+    }
+
+    /// Makes `id` the active map, rebuilding the 3D world. Does not touch preferences.
+    pub fn ensure_active_map(&mut self, id: MapId) {
+        if self.map_id == id && self.map.id == id && self.world.active_map == id {
+            return;
+        }
+        self.map_id = id;
+        self.map = MapDef::from_id(id);
+        self.world.apply_map(&self.map);
+    }
+
+    /// Menu map picker: activates the map and remembers it in the profile.
+    fn select_map(&mut self, id: MapId) {
+        self.profile.map = id.id();
+        save::save_profile(&self.profile);
+        self.ensure_active_map(id);
+        self.audio.play("click", -6.0, 1.0);
     }
 
     pub fn buf_ref(&self, f: Focus) -> &str {
@@ -440,10 +475,11 @@ impl App {
 
     pub fn best_for_mode(&self, mode: Mode, duration: u16) -> Option<i32> {
         let key = mode.key();
+        let dur = if mode.endless() { 0 } else { duration };
         self.profile
             .records
             .iter()
-            .filter(|r| r.mode == key && r.duration == duration)
+            .filter(|r| r.mode == key && r.duration == dur)
             .map(|r| r.score)
             .max()
     }
@@ -488,9 +524,22 @@ impl App {
                 self.mode = m;
                 self.audio.play("click", -6.0, 1.0);
             }
+            UiAction::SelectMap(m) => {
+                self.select_map(m);
+            }
             UiAction::SelectDuration(d) => {
                 self.duration = d;
                 self.audio.play("click", -6.0, 1.0);
+            }
+            UiAction::SelectUnlimSpeed(i) => {
+                self.profile.unlim_speed = clamp_unlim_speed(i);
+                save::save_profile(&self.profile);
+                self.audio.play("click", -8.0, 1.1);
+            }
+            UiAction::SelectUnlimSize(i) => {
+                self.profile.unlim_size = clamp_unlim_size(i);
+                save::save_profile(&self.profile);
+                self.audio.play("click", -8.0, 1.1);
             }
             UiAction::StartSolo => {
                 self.commit_focus();
@@ -543,8 +592,19 @@ impl App {
             UiAction::Resume => self.toggle_pause(),
             UiAction::RestartSolo => {
                 if let Some(g) = &self.game {
-                    let (m, d) = (g.mode, g.duration);
+                    let (m, d, map) = (g.mode, g.duration, self.map_id);
+                    self.ensure_active_map(map);
                     self.start_solo(m, d);
+                }
+            }
+            UiAction::FinishSolo => {
+                // Ends an endless solo match from the pause menu and saves the record.
+                if let Some(g) = self.game.take() {
+                    if !self.in_online && g.mode.endless() {
+                        self.finish_match(&g, false);
+                    } else {
+                        self.game = Some(g);
+                    }
                 }
             }
             UiAction::PauseLeave => {
@@ -552,7 +612,8 @@ impl App {
             }
             UiAction::ResultsAgain => {
                 self.audio.play("click", -6.0, 1.0);
-                let (m, d) = (self.results_mode, self.results_duration);
+                let (m, d, map) = (self.results_mode, self.results_duration, self.results_map);
+                self.ensure_active_map(map);
                 self.start_solo(m, d);
             }
             UiAction::ResultsToLobby => {
@@ -579,6 +640,7 @@ impl App {
 
     fn save_settings(&mut self) {
         self.commit_focus();
+        self.profile.map = self.map_id.id();
         self.profile.sanitize();
         save::save_profile(&self.profile);
         self.name_buf = self.profile.name.clone();
@@ -631,6 +693,7 @@ impl App {
             h.broadcast(&S2C::Lobby {
                 players: self.lobby_players.clone(),
                 duration: self.lobby_duration,
+                map: self.lobby_map.id(),
                 in_game: self.screen != Screen::Lobby,
             });
         }
@@ -661,6 +724,8 @@ impl App {
                 self.is_host = true;
                 self.my_id = 0;
                 self.lobby_duration = self.duration;
+                self.lobby_map = self.map_id;
+                self.ensure_active_map(self.lobby_map);
                 self.lobby_players = vec![LobbyPlayer {
                     id: 0,
                     name: self.profile.name.clone(),
@@ -672,8 +737,10 @@ impl App {
                 self.chat_log.push(ChatLine {
                     from: String::new(),
                     text: format!(
-                        "Лобби создано: PVP-матч без ботов, {} сек. Друзья подключаются по вашему IP Radmin VPN (порт {}).",
-                        self.duration, port
+                        "Лобби создано: PVP-матч без ботов, карта {}, {} сек. Друзья подключаются по вашему IP Radmin VPN (порт {}).",
+                        self.lobby_map.name(),
+                        self.duration,
+                        port
                     ),
                     system: true,
                     t: 0.0,
@@ -921,6 +988,7 @@ impl App {
                             id,
                             host_name: self.profile.name.clone(),
                             duration: self.lobby_duration,
+                            map: self.lobby_map.id(),
                         },
                     );
                 }
@@ -973,14 +1041,25 @@ impl App {
                 }
             }
             C2S::State { x, y, z, yaw, pitch } => {
-                let _ = y;
-                if self.screen == Screen::Playing {
+                if self.screen == Screen::Playing
+                    && x.is_finite()
+                    && y.is_finite()
+                    && z.is_finite()
+                    && yaw.is_finite()
+                    && pitch.is_finite()
+                {
                     if let Some(mut g) = self.game.take() {
+                        let limit = ARENA_HALF - PLAYER_RADIUS - 0.01;
                         let hold = g.players.get(&id).map(|p| p.spawn_hold).unwrap_or(0.0);
                         if let Some(p) = g.players.get_mut(&id) {
                             if p.alive && hold <= 0.0 {
-                                // Trust the client's own movement, clamped to the arena.
-                                p.pos = Vector3::new(x.clamp(-36.0, 36.0), 0.0, z.clamp(-36.0, 36.0));
+                                // Client-authoritative movement, clamped to the arena and
+                                // reasonable vertical bounds (platforms/crates are <= 5.2 m).
+                                p.pos = Vector3::new(
+                                    x.clamp(-limit, limit),
+                                    y.clamp(0.0, 6.5),
+                                    z.clamp(-limit, limit),
+                                );
                                 p.target = p.pos;
                                 p.has_target = false;
                             }
@@ -1035,10 +1114,12 @@ impl App {
         match msg {
             S2C::Reject { reason } => self.on_client_disconnected(reason),
             S2C::Closed { reason } => self.on_client_disconnected(reason),
-            S2C::Welcome { id, host_name, duration } => {
+            S2C::Welcome { id, host_name, duration, map } => {
                 self.my_id = id;
                 self.host_name = host_name;
                 self.lobby_duration = duration;
+                self.lobby_map = MapId::from_id(map);
+                self.ensure_active_map(self.lobby_map);
                 self.connecting = false;
                 self.in_online = true;
                 self.is_host = false;
@@ -1046,7 +1127,10 @@ impl App {
                 self.chat_log.clear();
                 self.chat_log.push(ChatLine {
                     from: String::new(),
-                    text: "Вы подключились к PVP-лобби. Отметьте готовность и ждите старта!".into(),
+                    text: format!(
+                        "Вы подключились к PVP-лобби. Карта: {}. Отметьте готовность и ждите старта!",
+                        self.lobby_map.name()
+                    ),
                     system: true,
                     t: 0.0,
                 });
@@ -1055,10 +1139,14 @@ impl App {
                 self.screen = Screen::Lobby;
                 self.audio.play("beep", -4.0, 1.15);
             }
-            S2C::Lobby { players, duration, .. } => {
+            S2C::Lobby { players, duration, map, .. } => {
                 if self.screen == Screen::Lobby || self.screen == Screen::Results {
                     self.lobby_players = players;
                     self.lobby_duration = duration;
+                    self.lobby_map = MapId::from_id(map);
+                    if self.screen == Screen::Lobby {
+                        self.ensure_active_map(self.lobby_map);
+                    }
                 }
             }
             S2C::Chat { from, text, system } => {
@@ -1076,7 +1164,10 @@ impl App {
                     self.audio.play("beep", -2.0, 1.0);
                 }
             }
-            S2C::Start { duration, players } => {
+            S2C::Start { duration, map, players } => {
+                let map_id = MapId::from_id(map);
+                self.lobby_map = map_id;
+                self.ensure_active_map(map_id);
                 self.on_match_start(duration, players);
             }
             S2C::Snapshot { remaining_ms, players } => {
@@ -1124,16 +1215,27 @@ impl App {
     fn start_solo(&mut self, mode: Mode, duration: u16) {
         self.commit_focus();
         self.cleanup_online();
+        self.ensure_active_map(self.map_id);
         self.my_id = 0;
         self.is_host = true;
         self.in_online = false;
+        // The unlimited mode has no match timer: duration is stored as 0.
+        let duration = if mode.endless() { 0 } else { duration };
         let spawn = self.map.player_spawns[0];
         let mut players = BTreeMap::new();
         players.insert(0u32, PlayerState::new(0, &self.profile.name, spawn, 0.0));
         let seed = now_seed();
         let mut rng = Rng::new(seed);
         let avoid = vec![spawn];
-        let enemies = spawn_enemies(mode, &self.map, &mut rng, &avoid);
+        let (speed_mul, size_mul) = if mode.endless() {
+            (
+                UNLIM_SPEEDS[clamp_unlim_speed(self.profile.unlim_speed)],
+                UNLIM_SIZES[clamp_unlim_size(self.profile.unlim_size)],
+            )
+        } else {
+            (1.0, 1.0)
+        };
+        let enemies = spawn_enemies_tuned(mode, &self.map, &mut rng, &avoid, speed_mul, size_mul);
         self.enter_game(mode, duration, enemies, players, rng);
     }
 
@@ -1145,6 +1247,7 @@ impl App {
         players: BTreeMap<u32, PlayerState>,
         rng: Rng,
     ) {
+        let duration = if mode.endless() { 0 } else { duration };
         self.world.clear_dynamic();
         self.focus = None;
         self.countdown = None;
@@ -1178,6 +1281,7 @@ impl App {
 
     fn begin_match_host(&mut self) {
         let duration = self.lobby_duration;
+        self.ensure_active_map(self.lobby_map);
         let mut roster: Vec<(u32, String)> = vec![(0, self.profile.name.clone())];
         let mut clients: Vec<LobbyPlayer> = self.lobby_players.iter().filter(|p| !p.is_host).cloned().collect();
         clients.sort_by_key(|p| p.id);
@@ -1195,7 +1299,7 @@ impl App {
         let seed = now_seed();
         let rng = Rng::new(seed);
         if let Some(h) = &self.host {
-            h.broadcast(&S2C::Start { duration, players: briefs });
+            h.broadcast(&S2C::Start { duration, map: self.map_id.id(), players: briefs });
         }
         self.my_id = 0;
         self.is_host = true;
@@ -1283,10 +1387,7 @@ impl App {
                 me.invuln = s.invuln_ms as f32 / 1000.0;
                 if s.alive && !was_alive {
                     // Respawned by the host: teleport to the host's spawn point.
-                    me.pos = Vector3::new(s.x, s.y, s.z);
-                    me.target = me.pos;
-                    me.has_target = false;
-                    me.yaw = s.yaw;
+                    me.place_at(Vector3::new(s.x, s.y, s.z), s.yaw);
                     me.pitch = s.pitch;
                     me.flash = 0.0;
                     self.audio.play("respawn", -5.0, 1.0);
@@ -1457,11 +1558,11 @@ impl App {
     }
 
     fn try_fire(&mut self, g: &mut Game) {
-        if g.fire_cd > 0.0 || g.pre_t > 0.0 || g.time_left <= 0.0 || g.paused {
+        if g.fire_cd > 0.0 || g.pre_t > 0.0 || (!g.mode.endless() && g.time_left <= 0.0) || g.paused {
             return;
         }
-        let (yaw, pitch, pos) = match g.players.get(&self.my_id) {
-            Some(m) if m.alive => (m.yaw, m.pitch, m.pos),
+        let (yaw, pitch, eye) = match g.players.get(&self.my_id) {
+            Some(m) if m.alive => (m.yaw, m.pitch, m.eye()),
             _ => return,
         };
         g.fire_cd = 0.105;
@@ -1476,7 +1577,7 @@ impl App {
                 c.send(&C2S::Shot);
             }
         }
-        let origin = Vector3::new(pos.x, EYE_HEIGHT, pos.z);
+        let origin = eye;
         let dir = aim_dir(yaw, pitch);
         let wall_t = self.map.raycast(origin, dir, 160.0);
         if online_match {
@@ -1535,6 +1636,7 @@ impl App {
         self.results = rows;
         self.results_mode = mode;
         self.results_duration = duration;
+        self.results_map = self.map_id;
         self.results_online = online;
         self.countdown = None;
         self.focus = None;
@@ -1547,6 +1649,7 @@ impl App {
         let r = &rows[pos];
         let entry = RecordEntry {
             mode: mode.key().to_string(),
+            map: self.map_id.id(),
             duration,
             score: r.score,
             accuracy: r.accuracy,
@@ -1571,6 +1674,7 @@ impl App {
             return;
         }
         self.cleanup_match();
+        self.ensure_active_map(self.lobby_map);
         self.results.clear();
         self.countdown = None;
         self.focus = None;
@@ -1615,6 +1719,7 @@ impl App {
             h.broadcast(&S2C::Lobby {
                 players: self.lobby_players.clone(),
                 duration: self.lobby_duration,
+                map: self.lobby_map.id(),
                 in_game: false,
             });
         }
@@ -1671,12 +1776,12 @@ impl App {
         if playing {
             if let Some(g) = &self.game {
                 let me = g.players.get(&self.my_id);
-                let (pos, yaw, pitch) = match me {
-                    Some(m) => (m.pos, m.yaw, m.pitch),
-                    None => (Vector3::new(0.0, 0.0, 0.0), 0.0, 0.0),
+                let (eye, yaw, pitch) = match me {
+                    Some(m) => (m.eye(), m.yaw, m.pitch),
+                    None => (Vector3::new(0.0, 1.65, 0.0), 0.0, 0.0),
                 };
-                // Camera stays at a fixed eye height: no walking bob or shake at all.
-                self.world.camera_fps(Vector3::new(pos.x, EYE_HEIGHT, pos.z), yaw, pitch, self.profile.fov);
+                // Eye height follows platforms/jumps, but there is no walking bob or shake.
+                self.world.camera_fps(eye, yaw, pitch, self.profile.fov);
                 self.world.sync_enemies(&g.enemies);
                 self.world.sync_players(&g.players, self.my_id);
                 self.world.update_fx(dt);
@@ -1718,13 +1823,14 @@ impl App {
             }
             g.elapsed += dt;
             let me_alive = g.players.get(&self.my_id).map(|p| p.alive).unwrap_or(true);
-            let local_control = !g.paused && g.pre_t <= 0.0 && g.time_left > 0.0 && me_alive;
+            let time_ok = g.mode.endless() || g.time_left > 0.0;
+            let local_control = !g.paused && g.pre_t <= 0.0 && time_ok && me_alive;
             if local_control {
                 let inp = Input::singleton();
-                let (yaw, pos0) = match g.players.get(&self.my_id) {
-                    Some(m) => (m.yaw, m.pos),
-                    None => (0.0, Vector3::new(-8.0, 0.0, 32.0)),
-                };
+                let yaw = g.players.get(&self.my_id).map(|m| m.yaw).unwrap_or(0.0);
+                let jump_down = inp.is_physical_key_pressed(Key::SPACE);
+                let jump_pressed = jump_down && !self.jump_down;
+                self.jump_down = jump_down;
                 let fwd_x = -yaw.sin();
                 let fwd_z = -yaw.cos();
                 let right_x = yaw.cos();
@@ -1748,14 +1854,17 @@ impl App {
                     wz -= right_z;
                 }
                 let l = (wx * wx + wz * wz).sqrt();
-                if l > 0.001 {
-                    let speed = 6.3f32;
-                    let delta = Vector3::new(wx / l * speed * dt, 0.0, wz / l * speed * dt);
-                    let (np, _moved) = self.map.move_circle(pos0, delta, PLAYER_RADIUS);
-                    if let Some(me) = g.players.get_mut(&self.my_id) {
-                        me.pos = np;
-                    }
+                let wish = if l > 0.001 {
+                    Vector3::new(wx / l, 0.0, wz / l)
+                } else {
+                    Vector3::new(0.0, 0.0, 0.0)
+                };
+                if let Some(me) = g.players.get_mut(&self.my_id) {
+                    // Gravity, step-up platforms, jumping and landing are shared physics.
+                    me.step_move(&self.map, wish, jump_pressed, dt);
                 }
+            } else {
+                self.jump_down = false;
             }
             if local_control
                 && self.fire_held
@@ -1765,8 +1874,10 @@ impl App {
             }
             let host_sim = !online || self.is_host;
             if host_sim {
-                if g.pre_t <= 0.0 && g.time_left > 0.0 {
-                    g.time_left -= dt;
+                if g.pre_t <= 0.0 && time_ok {
+                    if !g.mode.endless() {
+                        g.time_left -= dt;
+                    }
                     if online {
                         // PvP: decrement timers and respawn dead players at safe points.
                         let mut to_respawn: Vec<u32> = Vec::new();
@@ -1794,11 +1905,7 @@ impl App {
                                 .collect();
                             let pos = pick_respawn(&self.map, &mut g.rng, &avoid);
                             if let Some(p) = g.players.get_mut(&id) {
-                                p.pos = pos;
-                                p.target = pos;
-                                p.has_target = false;
-                                p.yaw = spawn_yaw(pos);
-                                p.pitch = 0.0;
+                                p.place_at(pos, spawn_yaw(pos));
                                 p.hp = MAX_HP;
                                 p.alive = true;
                                 p.respawn = 0.0;
@@ -1819,7 +1926,7 @@ impl App {
                         let elapsed = g.elapsed;
                         update_enemies(&mut g.enemies, mode, &self.map, dt, elapsed, &mut g.rng, &avoid);
                     }
-                    if g.time_left <= 0.0 {
+                    if !g.mode.endless() && g.time_left <= 0.0 {
                         g.time_left = 0.0;
                         self.finish_match(&g, online);
                         return;

@@ -1,4 +1,4 @@
-use crate::map::{ray_sphere, MapDef, EYE_HEIGHT};
+use crate::map::{ray_sphere, MapDef, EYE_HEIGHT, MOVE_SPEED, PLAYER_RADIUS};
 use godot::builtin::Vector3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,6 +19,33 @@ pub const HEAD_CENTER_Y: f32 = 1.98;
 pub const PVP_RESPAWN_DELAY: f32 = 1.6;
 pub const PVP_INVULN: f32 = 1.0;
 
+/// Enemy speed multipliers offered by the unlimited solo mode (1.0x at UNLIM_DEFAULT).
+pub const UNLIM_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
+/// Enemy size multipliers offered by the unlimited solo mode.
+pub const UNLIM_SIZES: [f32; 5] = [0.5, 0.75, 1.0, 1.5, 2.0];
+/// Index of 1.0x inside both unlimited multiplier tables.
+pub const UNLIM_DEFAULT: usize = 2;
+/// Number of targets active in the unlimited solo mode.
+pub const UNLIM_COUNT: usize = 12;
+
+/// Formats a multiplier for the UI: 0.75 -> "0.75×", 2.0 -> "2×".
+pub fn mult_label(m: f32) -> String {
+    if (m - m.round()).abs() < 0.001 {
+        format!("{}×", m.round() as i32)
+    } else {
+        format!("{}×", m)
+    }
+}
+
+/// Clamps a multiplier index to the valid table range.
+pub fn clamp_unlim_speed(idx: usize) -> usize {
+    idx.min(UNLIM_SPEEDS.len() - 1)
+}
+
+pub fn clamp_unlim_size(idx: usize) -> usize {
+    idx.min(UNLIM_SIZES.len() - 1)
+}
+
 pub fn damage_for(part: u8) -> u32 {
     if part == 1 {
         HEAD_DAMAGE
@@ -33,10 +60,11 @@ pub enum Mode {
     Static,
     Strafe,
     Micro,
+    Unlimited,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Arena, Mode::Static, Mode::Strafe, Mode::Micro];
+    pub const ALL: [Mode; 5] = [Mode::Arena, Mode::Static, Mode::Strafe, Mode::Micro, Mode::Unlimited];
 
     pub fn id(self) -> u8 {
         match self {
@@ -44,6 +72,7 @@ impl Mode {
             Mode::Static => 1,
             Mode::Strafe => 2,
             Mode::Micro => 3,
+            Mode::Unlimited => 4,
         }
     }
 
@@ -52,6 +81,7 @@ impl Mode {
             1 => Mode::Static,
             2 => Mode::Strafe,
             3 => Mode::Micro,
+            4 => Mode::Unlimited,
             _ => Mode::Arena,
         }
     }
@@ -62,6 +92,7 @@ impl Mode {
             Mode::Static => "СТАТИКА",
             Mode::Strafe => "СТРЕЙФ",
             Mode::Micro => "МИКРО",
+            Mode::Unlimited => "БЕЗ ОГРАНИЧЕНИЙ",
         }
     }
 
@@ -71,6 +102,7 @@ impl Mode {
             Mode::Static => "Неподвижные мишени — чистая точность",
             Mode::Strafe => "Цели быстро ходят по линиям",
             Mode::Micro => "Маленькие юркие цели в центре",
+            Mode::Unlimited => "Бесконечный матч · выберите скорость и размер врагов",
         }
     }
 
@@ -80,7 +112,13 @@ impl Mode {
             Mode::Static => "static",
             Mode::Strafe => "strafe",
             Mode::Micro => "micro",
+            Mode::Unlimited => "unlimited",
         }
+    }
+
+    /// True for the endless solo mode: no match timer, bots keep respawning.
+    pub fn endless(self) -> bool {
+        matches!(self, Mode::Unlimited)
     }
 }
 
@@ -89,6 +127,7 @@ pub fn parse_mode_key(s: &str) -> Mode {
         "static" => Mode::Static,
         "strafe" => Mode::Strafe,
         "micro" => Mode::Micro,
+        "unlimited" | "endless" | "infinite" => Mode::Unlimited,
         _ => Mode::Arena,
     }
 }
@@ -293,6 +332,7 @@ fn respawn_delay(mode: Mode) -> f32 {
         Mode::Static => 0.55,
         Mode::Strafe => 0.72,
         Mode::Micro => 0.62,
+        Mode::Unlimited => 0.95,
     }
 }
 
@@ -303,7 +343,7 @@ fn revive_enemy(e: &mut Enemy, mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &
     e.spawn_anim = 0.0;
     e.respawn = 0.0;
     match mode {
-        Mode::Arena => {
+        Mode::Arena | Mode::Unlimited => {
             e.base = pick_spawn(map, rng, avoid, 7.5);
             e.pos = e.base;
             e.dir = random_dir(rng);
@@ -322,13 +362,25 @@ fn revive_enemy(e: &mut Enemy, mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &
     e.target = e.pos;
 }
 
-pub fn spawn_enemies(mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &[Vector3]) -> Vec<Enemy> {
+/// Spawns bots; `speed_mul` and `size_mul` are applied to the unlimited mode only
+/// (other modes always use their canonical tuning).
+pub fn spawn_enemies_tuned(
+    mode: Mode,
+    map: &MapDef,
+    rng: &mut Rng,
+    avoid: &[Vector3],
+    speed_mul: f32,
+    size_mul: f32,
+) -> Vec<Enemy> {
     let count = match mode {
         Mode::Arena => 12,
         Mode::Static => 12,
         Mode::Strafe => 8,
         Mode::Micro => 12,
+        Mode::Unlimited => UNLIM_COUNT,
     };
+    let speed_mul = if speed_mul.is_finite() { speed_mul.clamp(0.25, 4.0) } else { 1.0 };
+    let size_mul = if size_mul.is_finite() { size_mul.clamp(0.35, 2.5) } else { 1.0 };
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut e = Enemy::blank((i + 1) as u32);
@@ -367,6 +419,12 @@ pub fn spawn_enemies(mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &[Vector3])
                 e.speed = rng.range(4.2, 5.8);
                 e.phase = rng.range(0.0, TAU);
             }
+            Mode::Unlimited => {
+                e.scale = size_mul;
+                e.kind = 0;
+                e.speed = rng.range(2.1, 3.4) * speed_mul;
+                e.phase = rng.range(0.0, TAU);
+            }
         }
         e.axis = if e.axis.x == 0.0 && e.axis.z == 0.0 {
             Vector3::new(1.0, 0.0, 0.0)
@@ -402,7 +460,7 @@ pub fn update_enemies(
             continue;
         }
         match mode {
-            Mode::Arena => {
+            Mode::Arena | Mode::Unlimited => {
                 e.turn -= dt;
                 if e.turn <= 0.0 {
                     let a = rng.range(0.0, TAU);
@@ -412,7 +470,9 @@ pub fn update_enemies(
                 let wob = Vector3::new(-e.dir.z, 0.0, e.dir.x) * ((time * 1.6 + e.phase).sin() * 0.55);
                 let vel = e.dir * e.speed + wob;
                 let delta = vel * dt;
-                let (npos, moved) = map.move_circle(e.pos, delta, 0.52);
+                // Collision radius follows the target size, like its hitbox.
+                let radius = (0.52 * e.scale).max(0.18);
+                let (npos, moved) = map.move_circle(e.pos, delta, radius);
                 let expect = e.speed * dt * 0.4;
                 if moved < expect {
                     let a = rng.range(0.0, TAU);
@@ -647,6 +707,9 @@ pub struct PlayerState {
     pub id: u32,
     pub name: String,
     pub pos: Vector3,
+    /// Vertical velocity in m/s (negative while falling).
+    pub vel_y: f32,
+    pub grounded: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub stats: PlayerStats,
@@ -669,6 +732,8 @@ impl PlayerState {
             id,
             name: name.to_string(),
             pos,
+            vel_y: 0.0,
+            grounded: true,
             yaw,
             pitch: 0.0,
             stats: PlayerStats::default(),
@@ -684,7 +749,35 @@ impl PlayerState {
     }
 
     pub fn eye(&self) -> Vector3 {
-        Vector3::new(self.pos.x, EYE_HEIGHT, self.pos.z)
+        Vector3::new(self.pos.x, self.pos.y + EYE_HEIGHT, self.pos.z)
+    }
+
+    /// Teleports the player and clears any vertical momentum (spawn/respawn).
+    pub fn place_at(&mut self, pos: Vector3, yaw: f32) {
+        self.pos = pos;
+        self.target = pos;
+        self.has_target = false;
+        self.vel_y = 0.0;
+        self.grounded = true;
+        self.yaw = yaw;
+        self.pitch = 0.0;
+    }
+
+    /// Shared local movement step: horizontal input + jump + gravity/collision.
+    pub fn step_move(&mut self, map: &MapDef, wish: Vector3, jump: bool, dt: f32) {
+        let res = map.step_move(
+            self.pos,
+            self.vel_y,
+            self.grounded,
+            wish,
+            MOVE_SPEED,
+            jump,
+            dt,
+            PLAYER_RADIUS,
+        );
+        self.pos = res.pos;
+        self.vel_y = res.vel_y;
+        self.grounded = res.grounded;
     }
 
     pub fn body_center(&self) -> Vector3 {
@@ -741,4 +834,151 @@ pub fn make_results(players: &BTreeMap<u32, PlayerState>) -> Vec<ResultRow> {
             .then(a.name.cmp(&b.name))
     });
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::{MapDef, MapId, ARENA_HALF};
+
+    fn sandstone() -> MapDef {
+        MapDef::from_id(MapId::Sandstone)
+    }
+
+    #[test]
+    fn mode_registry_includes_unlimited_and_round_trips() {
+        assert_eq!(Mode::ALL.len(), 5);
+        assert_eq!(Mode::Unlimited.id(), 4);
+        assert_eq!(Mode::from_id(4), Mode::Unlimited);
+        assert_eq!(Mode::from_id(99), Mode::Arena);
+        for (i, m) in Mode::ALL.iter().enumerate() {
+            assert_eq!(m.id() as usize, i);
+            assert_eq!(Mode::from_id(m.id()), *m);
+            assert_eq!(parse_mode_key(m.key()), *m);
+            assert!(!m.name().is_empty());
+            assert!(!m.desc().is_empty());
+            assert_eq!(m.endless(), *m == Mode::Unlimited);
+        }
+        assert_eq!(parse_mode_key("unlimited"), Mode::Unlimited);
+        assert!(Mode::Unlimited.desc().contains("скорость"));
+        assert!(Mode::Unlimited.desc().contains("размер"));
+    }
+
+    #[test]
+    fn unlimited_multiplier_tables_default_to_one_and_label_nicely() {
+        assert_eq!(UNLIM_SPEEDS[UNLIM_DEFAULT], 1.0);
+        assert_eq!(UNLIM_SIZES[UNLIM_DEFAULT], 1.0);
+        assert!(UNLIM_SPEEDS.windows(2).all(|w| w[0] < w[1]));
+        assert!(UNLIM_SIZES.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(mult_label(0.5), "0.5×");
+        assert_eq!(mult_label(0.75), "0.75×");
+        assert_eq!(mult_label(1.0), "1×");
+        assert_eq!(mult_label(1.5), "1.5×");
+        assert_eq!(mult_label(3.0), "3×");
+        assert_eq!(clamp_unlim_speed(99), UNLIM_SPEEDS.len() - 1);
+        assert_eq!(clamp_unlim_size(99), UNLIM_SIZES.len() - 1);
+    }
+
+    #[test]
+    fn unlimited_spawn_applies_speed_and_size_to_every_bot() {
+        let map = sandstone();
+        let spawn = map.player_spawns[0];
+        for &(speed_mul, size_mul) in &[(0.5, 0.5), (1.5, 1.5), (3.0, 2.0)] {
+            let mut rng = Rng::new(7);
+            let enemies = spawn_enemies_tuned(Mode::Unlimited, &map, &mut rng, &[spawn], speed_mul, size_mul);
+            assert_eq!(enemies.len(), UNLIM_COUNT);
+            for e in &enemies {
+                assert!(e.alive);
+                assert_eq!(e.hp, MAX_HP);
+                assert!((e.scale - size_mul).abs() < 1e-5, "scale {} != {}", e.scale, size_mul);
+                assert!(e.speed >= 2.1 * speed_mul - 1e-4 && e.speed <= 3.4 * speed_mul + 1e-4);
+                assert!((e.head_r() - HEAD_RADIUS * size_mul).abs() < 1e-5);
+                assert!((e.body_r() - BODY_RADIUS * size_mul).abs() < 1e-5);
+                assert!((e.body_height() - BODY_HEIGHT * size_mul).abs() < 1e-5);
+                assert!(map.point_clear(e.pos.x, e.pos.z, 0.9), "spawn inside geometry");
+            }
+        }
+    }
+
+    #[test]
+    fn unlimited_bots_roam_inside_arena_and_respawn_keeping_tuning() {
+        let map = sandstone();
+        let avoid = vec![map.player_spawns[0]];
+        let mut rng = Rng::new(11);
+        let mut enemies = spawn_enemies_tuned(Mode::Unlimited, &map, &mut rng, &avoid, 2.0, 1.5);
+        let start: Vec<Vector3> = enemies.iter().map(|e| e.pos).collect();
+        let mut moved = 0usize;
+        let mut t = 0.0f32;
+        for _ in 0..240 {
+            t += 1.0 / 60.0;
+            update_enemies(&mut enemies, Mode::Unlimited, &map, 1.0 / 60.0, t, &mut rng, &avoid);
+        }
+        for (e, s) in enemies.iter().zip(start.iter()) {
+            assert!(e.pos.x.is_finite() && e.pos.z.is_finite());
+            assert!(e.pos.x.abs() <= ARENA_HALF && e.pos.z.abs() <= ARENA_HALF);
+            assert_eq!(e.pos.y, 0.0);
+            assert_eq!(e.scale, 1.5);
+            if (e.pos.x - s.x).hypot(e.pos.z - s.z) > 0.5 {
+                moved += 1;
+            }
+        }
+        assert!(moved >= enemies.len() / 2, "most bots should roam (moved {moved})");
+
+        // Kill one with an explicit respawn delay; it must come back at its size/speed.
+        let e = &mut enemies[0];
+        let (scale, speed) = (e.scale, e.speed);
+        mark_dead(e, Mode::Unlimited);
+        assert!(!e.alive);
+        assert!((e.respawn - 0.95).abs() < 1e-5, "unexpected respawn {}", e.respawn);
+        update_enemies(&mut enemies, Mode::Unlimited, &map, 0.5, t, &mut rng, &avoid);
+        assert!(!enemies[0].alive);
+        update_enemies(&mut enemies, Mode::Unlimited, &map, 0.6, t, &mut rng, &avoid);
+        assert!(enemies[0].alive);
+        assert_eq!(enemies[0].scale, scale);
+        assert_eq!(enemies[0].speed, speed);
+        assert_eq!(enemies[0].hp, MAX_HP);
+    }
+
+    #[test]
+    fn unlimited_scale_changes_hitboxes_and_return_grounded() {
+        let map = sandstone();
+        let mut rng = Rng::new(3);
+        let avoid = vec![map.player_spawns[0]];
+        let mut big = spawn_enemies_tuned(Mode::Unlimited, &map, &mut rng, &avoid, 1.0, 2.0);
+        let e = &mut big[0];
+        e.pos = Vector3::new(0.0, 0.0, 5.0);
+        e.target = e.pos;
+        // A horizontal shot at y = 1.7 reaches the 2x body capsule, but only the
+        // head sphere of a normal-size bot.
+        let dir = Vector3::new(0.0, 0.0, 1.0);
+        let big_hit = raycast_enemies(&big[..1], Vector3::new(0.0, 1.7, 0.0), dir, 50.0).expect("big body hit");
+        assert_eq!(big_hit.part, 0, "2x bot should be hit in the body");
+        assert!((big_hit.t - 4.0).abs() < 1e-3, "t = {}", big_hit.t);
+
+        let mut small = Enemy::blank(1);
+        small.pos = Vector3::new(0.0, 0.0, 5.5);
+        small.target = small.pos;
+        small.scale = 0.5;
+        let hit = raycast_enemies(&[small.clone()], Vector3::new(0.0, 1.7, 0.0), dir, 50.0);
+        assert!(hit.is_none(), "0.5x bot top is below y = 1.7");
+
+        // Aim at the scaled head directly.
+        let head_y = HEAD_CENTER_Y * 2.0;
+        let head_hit = raycast_enemies(
+            &big[..1],
+            Vector3::new(0.0, head_y, 0.0),
+            dir,
+            50.0,
+        )
+        .expect("head hit");
+        assert_eq!(head_hit.part, 1);
+        assert!(head_hit.t <= 5.0 - HEAD_RADIUS * 2.0 + 1e-3);
+
+        // Half-size enemy head sits at y = 0.99: a shot at its centre hits the head.
+        let small_head = Vector3::new(0.0, HEAD_CENTER_Y * 0.5, 5.5);
+        let origin = Vector3::new(0.0, 0.99, 0.0);
+        let d = (small_head - origin).normalized();
+        let hit = raycast_enemies(&[small], origin, d, 50.0).expect("half-size head hit");
+        assert_eq!(hit.part, 1);
+    }
 }

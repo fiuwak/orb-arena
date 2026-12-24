@@ -25,11 +25,28 @@ pub enum C2S {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum S2C {
     Reject { reason: String },
-    Welcome { id: u32, host_name: String, duration: u16 },
-    Lobby { players: Vec<LobbyPlayer>, duration: u16, in_game: bool },
+    Welcome {
+        id: u32,
+        host_name: String,
+        duration: u16,
+        #[serde(default)]
+        map: u8,
+    },
+    Lobby {
+        players: Vec<LobbyPlayer>,
+        duration: u16,
+        #[serde(default)]
+        map: u8,
+        in_game: bool,
+    },
     Chat { from: String, text: String, system: bool },
     Countdown { secs: u8 },
-    Start { duration: u16, players: Vec<PlayerBrief> },
+    Start {
+        duration: u16,
+        #[serde(default)]
+        map: u8,
+        players: Vec<PlayerBrief>,
+    },
     Snapshot { remaining_ms: u32, players: Vec<PlayerSnap> },
     Hit { by: u32, target: u32, part: u8, dmg: i32, hp: i32, killed: bool, x: f32, y: f32, z: f32 },
     Results { duration: u16, rows: Vec<ResultRow> },
@@ -375,4 +392,65 @@ pub fn list_local_ips() -> Vec<(String, String)> {
     });
     out.dedup_by(|a, b| a.0 == b.0);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_network_messages_without_map_default_to_sandstone() {
+        let welcome: S2C =
+            serde_json::from_str(r#"{"t":"welcome","id":3,"host_name":"H","duration":60}"#).unwrap();
+        match welcome {
+            S2C::Welcome { map, .. } => assert_eq!(map, 0),
+            other => panic!("unexpected {other:?}"),
+        }
+        let lobby: S2C = serde_json::from_str(
+            r#"{"t":"lobby","players":[],"duration":60,"in_game":false}"#,
+        )
+        .unwrap();
+        match lobby {
+            S2C::Lobby { map, .. } => assert_eq!(map, 0),
+            other => panic!("unexpected {other:?}"),
+        }
+        let start: S2C = serde_json::from_str(
+            r#"{"t":"start","duration":60,"players":[{"id":1,"name":"A"}]}"#,
+        )
+        .unwrap();
+        match start {
+            S2C::Start { map, .. } => assert_eq!(map, 0),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn map_and_vertical_state_round_trip_through_json() {
+        let start = S2C::Start {
+            duration: 120,
+            map: 4,
+            players: vec![PlayerBrief { id: 7, name: "Хост".into() }],
+        };
+        let encoded = encode_s2c(&start);
+        assert!(!encoded.contains('\n') || encoded.ends_with('\n'));
+        let decoded: S2C = serde_json::from_str(encoded.trim()).unwrap();
+        match decoded {
+            S2C::Start { duration, map, players } => {
+                assert_eq!(duration, 120);
+                assert_eq!(map, 4);
+                assert_eq!(players[0].id, 7);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let state = C2S::State { x: 1.5, y: 0.55, z: -2.25, yaw: 0.3, pitch: -0.2 };
+        let decoded: C2S = serde_json::from_str(encode_c2s(&state).trim()).unwrap();
+        match decoded {
+            C2S::State { x, y, z, yaw, pitch } => {
+                assert_eq!((x, y, z), (1.5, 0.55, -2.25));
+                assert!((yaw - 0.3).abs() < 1e-6 && (pitch + 0.2).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

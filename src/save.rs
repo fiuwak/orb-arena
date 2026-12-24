@@ -1,19 +1,22 @@
+use crate::map::MapId;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CROSS_COLORS: [(f32, f32, f32, &str); 6] = [
-    (0.35, 0.95, 1.0, "Циан"),
-    (0.55, 1.0, 0.35, "Лайм"),
-    (1.0, 0.92, 0.35, "Жёлтый"),
-    (1.0, 0.38, 0.62, "Розовый"),
+    (0.35, 0.88, 1.0, "Голубой"),
+    (0.42, 0.96, 0.92, "Аква"),
+    (0.30, 0.55, 1.0, "Синий"),
+    (0.68, 0.86, 1.0, "Ледяной"),
     (1.0, 1.0, 1.0, "Белый"),
-    (1.0, 0.55, 0.2, "Оранжевый"),
+    (0.26, 0.72, 0.96, "Небесный"),
 ];
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct RecordEntry {
     pub mode: String,
+    #[serde(default)]
+    pub map: u8,
     pub duration: u16,
     pub score: i32,
     pub accuracy: f32,
@@ -35,7 +38,19 @@ pub struct Profile {
     pub crosshair: usize,
     pub crosshair_scale: f32,
     pub show_fps: bool,
+    #[serde(default)]
+    pub map: u8,
+    /// Unlimited-mode enemy speed multiplier index (see `sim::UNLIM_SPEEDS`).
+    #[serde(default = "default_unlim_idx")]
+    pub unlim_speed: usize,
+    /// Unlimited-mode enemy size multiplier index (see `sim::UNLIM_SIZES`).
+    #[serde(default = "default_unlim_idx")]
+    pub unlim_size: usize,
     pub records: Vec<RecordEntry>,
+}
+
+fn default_unlim_idx() -> usize {
+    crate::sim::UNLIM_DEFAULT
 }
 
 impl Default for Profile {
@@ -48,6 +63,9 @@ impl Default for Profile {
             crosshair: 0,
             crosshair_scale: 1.0,
             show_fps: true,
+            map: MapId::Sandstone.id(),
+            unlim_speed: crate::sim::UNLIM_DEFAULT,
+            unlim_size: crate::sim::UNLIM_DEFAULT,
             records: Vec::new(),
         }
     }
@@ -63,6 +81,13 @@ impl Profile {
             self.crosshair = 0;
         }
         self.crosshair_scale = self.crosshair_scale.clamp(0.6, 2.0);
+        self.map = MapId::from_id(self.map).id();
+        if self.unlim_speed >= crate::sim::UNLIM_SPEEDS.len() {
+            self.unlim_speed = crate::sim::UNLIM_DEFAULT;
+        }
+        if self.unlim_size >= crate::sim::UNLIM_SIZES.len() {
+            self.unlim_size = crate::sim::UNLIM_DEFAULT;
+        }
     }
 
     /// Degrees of rotation per mouse count (pixel).
@@ -144,4 +169,95 @@ pub fn today_string() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{:02}.{:02}.{}", d, m, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_profile_and_record_default_map_to_sandstone() {
+        let legacy = r#"{
+            "name":"Игрок","cm360":30.0,"dpi":800.0,"fov":95.0,
+            "crosshair":2,"crosshair_scale":1.0,"show_fps":true,
+            "records":[{
+                "mode":"arena","duration":60,"score":500,"accuracy":75.0,
+                "kills":5,"headshots":2,"date":"24.12.2026","online":false,
+                "name":"Игрок","place":1,"players":1
+            }]
+        }"#;
+        let mut p: Profile = serde_json::from_str(legacy).expect("legacy profile must parse");
+        assert_eq!(p.map, MapId::Sandstone.id());
+        assert_eq!(p.records[0].map, MapId::Sandstone.id());
+        p.sanitize();
+        assert_eq!(p.map, 0);
+        assert_eq!(p.records[0].map, 0);
+    }
+
+    #[test]
+    fn profile_map_round_trips_sanitizes_and_records_keep_old_arena() {
+        let mut p = Profile { name: "Тест".into(), map: MapId::OldArena.id(), ..Profile::default() };
+        p.records.push(RecordEntry {
+            mode: "static".into(),
+            map: MapId::OldArena.id(),
+            duration: 30,
+            score: 1234,
+            accuracy: 88.5,
+            kills: 12,
+            headshots: 4,
+            date: "24.12.2026".into(),
+            online: false,
+            name: "Тест".into(),
+            place: 1,
+            players: 1,
+        });
+        let text = serde_json::to_string(&p).unwrap();
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.map, 4);
+        assert_eq!(back.records[0].map, 4);
+
+        let mut bad = back.clone();
+        bad.map = 99;
+        bad.sanitize();
+        assert_eq!(bad.map, 0);
+        assert_eq!(bad.records[0].map, 4);
+    }
+
+    #[test]
+    fn crosshair_colors_stay_in_the_blue_black_family() {
+        for (r, _g, b, name) in CROSS_COLORS {
+            assert!(!name.is_empty());
+            assert!(b >= r, "{name} is warmer than blue");
+            assert!(r <= b + 0.001);
+        }
+    }
+
+    #[test]
+    fn unlimited_settings_default_for_legacy_profiles_and_sanitize_out_of_range() {
+        let legacy = r#"{
+            "name":"Игрок","cm360":30.0,"dpi":800.0,"fov":95.0,
+            "crosshair":0,"crosshair_scale":1.0,"show_fps":true,"records":[]
+        }"#;
+        let mut p: Profile = serde_json::from_str(legacy).expect("legacy profile parses");
+        assert_eq!(p.unlim_speed, crate::sim::UNLIM_DEFAULT);
+        assert_eq!(p.unlim_size, crate::sim::UNLIM_DEFAULT);
+        assert_eq!(crate::sim::UNLIM_SPEEDS[p.unlim_speed], 1.0);
+        assert_eq!(crate::sim::UNLIM_SIZES[p.unlim_size], 1.0);
+        p.unlim_speed = 5;
+        p.unlim_size = 4;
+        p.sanitize();
+        assert_eq!(p.unlim_speed, 5);
+        assert_eq!(p.unlim_size, 4);
+        let text = serde_json::to_string(&p).unwrap();
+        let back: Profile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.unlim_speed, 5);
+        assert_eq!(back.unlim_size, 4);
+
+        let mut bad = back.clone();
+        bad.unlim_speed = 99;
+        bad.unlim_size = 99;
+        bad.sanitize();
+        assert_eq!(bad.unlim_speed, crate::sim::UNLIM_DEFAULT);
+        assert_eq!(bad.unlim_size, crate::sim::UNLIM_DEFAULT);
+    }
 }
