@@ -1,7 +1,7 @@
 use crate::sim::ResultRow;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -9,30 +9,58 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+// Reaction duels now share moving targets; old clients would see stationary ones.
+pub const PROTOCOL: u8 = 5;
+
+// Bound each message before allocating. A peer can never accumulate a partial
+// line larger than the protocol limit in the reader.
+fn messages(stream: TcpStream, limit: u64) -> impl Iterator<Item=String> {
+    let mut reader = BufReader::new(stream);
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        reader.by_ref().take(limit).read_line(&mut line).ok()?;
+        line.ends_with('\n').then_some(line)
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum C2S {
-    Hello { name: String },
+    DuelDone { score: crate::drills::Score },
+    Hello { name: String, #[serde(default)] protocol: u8 },
     Chat { text: String },
     Ready { ready: bool },
-    Shot,
-    State { x: f32, y: f32, z: f32, yaw: f32, pitch: f32 },
-    Hit { target: u32, part: u8 },
+    Fire { dir: [f32; 3] },
+    State {
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        pitch: f32,
+        #[serde(default)]
+        crouch: bool,
+    },
     Ping { id: u32 },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum S2C {
+    DuelStart { seed:u64 },
+    DuelDone { score:crate::drills::Score },
     Reject { reason: String },
     Welcome {
         id: u32,
+        #[serde(default)]
+        protocol: u8,
         host_name: String,
         duration: u16,
         #[serde(default)]
         map: u8,
     },
     Lobby {
+        #[serde(default)]
+        duel: bool,
         players: Vec<LobbyPlayer>,
         duration: u16,
         #[serde(default)]
@@ -87,6 +115,8 @@ pub struct PlayerSnap {
     pub best_streak: u32,
     pub hp: i32,
     pub alive: bool,
+    #[serde(default)]
+    pub crouch: bool,
     pub respawn_ms: u32,
     pub invuln_ms: u32,
 }
@@ -127,10 +157,16 @@ pub struct HostNet {
 
 impl HostNet {
     pub fn start(port: u16) -> Result<HostNet, String> {
-        let listener = TcpListener::bind(("0.0.0.0", port))
+        let local = std::env::var_os("ORB_LOOPBACK_ONLY").is_some();
+        Self::bind(if local { "127.0.0.1" } else { "0.0.0.0" }, port)
+    }
+
+    fn bind(ip: &str, port: u16) -> Result<HostNet, String> {
+        let listener = TcpListener::bind((ip, port))
             .map_err(|e| format!("Не удалось занять порт {port}: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let (ev_tx, ev_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::sync_channel(1024);
         let (cmd_tx, cmd_rx) = mpsc::channel::<HostCmd>();
         thread::spawn(move || host_manager(listener, ev_tx, cmd_rx));
         Ok(HostNet { events: ev_rx, cmd_tx, port })
@@ -153,9 +189,9 @@ impl HostNet {
     }
 }
 
-fn host_manager(listener: TcpListener, ev_tx: Sender<HostEvent>, cmd_rx: Receiver<HostCmd>) {
+fn host_manager(listener: TcpListener, ev_tx: mpsc::SyncSender<HostEvent>, cmd_rx: Receiver<HostCmd>) {
     let mut next_id: u32 = 1;
-    let mut writers: HashMap<u32, Sender<String>> = HashMap::new();
+    let mut writers: HashMap<u32, mpsc::SyncSender<String>> = HashMap::new();
     let (disc_tx, disc_rx) = mpsc::channel::<u32>();
 
     loop {
@@ -164,23 +200,21 @@ fn host_manager(listener: TcpListener, ev_tx: Sender<HostEvent>, cmd_rx: Receive
             match cmd_rx.try_recv() {
                 Ok(HostCmd::Broadcast(m)) => {
                     let line = encode_s2c(&m);
-                    for w in writers.values() {
-                        let _ = w.send(line.clone());
-                    }
+                    writers.retain(|_, w| w.try_send(line.clone()).is_ok());
                 }
                 Ok(HostCmd::To(id, m)) => {
                     if let Some(w) = writers.get(&id) {
-                        let _ = w.send(encode_s2c(&m));
+                        if w.try_send(encode_s2c(&m)).is_err() { writers.remove(&id); }
                     }
                 }
                 Ok(HostCmd::Kick(id, reason)) => {
                     if let Some(w) = writers.remove(&id) {
-                        let _ = w.send(encode_s2c(&S2C::Closed { reason }));
+                        let _ = w.try_send(encode_s2c(&S2C::Closed { reason }));
                     }
                 }
                 Ok(HostCmd::Shutdown) => {
                     for (_, w) in writers.drain() {
-                        let _ = w.send(encode_s2c(&S2C::Closed { reason: "Хост закрыл лобби".to_string() }));
+                        let _ = w.try_send(encode_s2c(&S2C::Closed { reason: "Хост закрыл лобби".to_string() }));
                     }
                     let _ = ev_tx.send(HostEvent::Stopped);
                     return;
@@ -208,8 +242,10 @@ fn host_manager(listener: TcpListener, ev_tx: Sender<HostEvent>, cmd_rx: Receive
                         Ok(s) => s,
                         Err(_) => continue,
                     };
-                    let (wtx, wrx) = mpsc::channel::<String>();
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                    let (wtx, wrx) = mpsc::sync_channel::<String>(96);
                     writers.insert(id, wtx);
+                    if ev_tx.send(HostEvent::Connected(id)).is_err() { return; }
                     // Writer thread
                     let mut wstream = stream;
                     thread::spawn(move || {
@@ -225,26 +261,14 @@ fn host_manager(listener: TcpListener, ev_tx: Sender<HostEvent>, cmd_rx: Receive
                     let ev_tx2 = ev_tx.clone();
                     let disc_tx2 = disc_tx.clone();
                     thread::spawn(move || {
-                        let reader = BufReader::new(rstream);
-                        for line in reader.lines() {
-                            match line {
-                                Ok(l) => {
-                                    if l.len() > 65536 {
-                                        continue;
-                                    }
-                                    if let Ok(m) = serde_json::from_str::<C2S>(&l) {
-                                        if ev_tx2.send(HostEvent::Msg(id, m)).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                                Err(_) => break,
+                        for line in messages(rstream, 65536) {
+                            if let Ok(m) = serde_json::from_str::<C2S>(&line) {
+                                if ev_tx2.send(HostEvent::Msg(id, m)).is_err() { break; }
                             }
                         }
                         let _ = disc_tx2.send(id);
                         let _ = ev_tx2.send(HostEvent::Disconnected(id));
                     });
-                    let _ = ev_tx.send(HostEvent::Connected(id));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => break,
@@ -279,7 +303,7 @@ pub struct ClientNet {
 
 impl ClientNet {
     pub fn connect_async(addr: String) -> ClientNet {
-        let (ev_tx, ev_rx) = mpsc::channel::<ClientEvent>();
+        let (ev_tx, ev_rx) = mpsc::sync_channel::<ClientEvent>(256);
         let (cmd_tx, cmd_rx) = mpsc::channel::<ClientCmd>();
         thread::spawn(move || {
             let addrs: Vec<_> = match addr.to_socket_addrs() {
@@ -301,6 +325,7 @@ impl ClientNet {
                 return;
             };
             let _ = stream.set_nodelay(true);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
             let rstream = match stream.try_clone() {
                 Ok(s) => s,
                 Err(_) => {
@@ -315,20 +340,9 @@ impl ClientNet {
             let closed_r = closed.clone();
             let ev_tx_r = ev_tx.clone();
             thread::spawn(move || {
-                let reader = BufReader::new(rstream);
-                for line in reader.lines() {
-                    match line {
-                        Ok(l) => {
-                            if l.len() > 1_048_576 {
-                                continue;
-                            }
-                            if let Ok(m) = serde_json::from_str::<S2C>(&l) {
-                                if ev_tx_r.send(ClientEvent::Msg(m)).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                        Err(_) => break,
+                for line in messages(rstream, 1_048_576) {
+                    if let Ok(m) = serde_json::from_str::<S2C>(&line) {
+                        if ev_tx_r.send(ClientEvent::Msg(m)).is_err() { break; }
                     }
                 }
                 if !closed_r.load(Ordering::Relaxed) {
@@ -354,6 +368,7 @@ impl ClientNet {
                     }
                 }
             }
+            let _ = wstream.shutdown(Shutdown::Both);
         });
         ClientNet { events: ev_rx, cmd_tx }
     }
@@ -397,6 +412,28 @@ pub fn list_local_ips() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_handshake_fire_confirmation_and_disconnect() {
+        let timeout = Duration::from_secs(3);
+        let host = HostNet::bind("127.0.0.1", 0).unwrap();
+        let client = ClientNet::connect_async(format!("127.0.0.1:{}", host.port));
+        assert!(matches!(client.events.recv_timeout(timeout), Ok(ClientEvent::Connected)));
+        client.send(&C2S::Hello { name: "Test".into(), protocol: PROTOCOL });
+        assert!(matches!(host.events.recv_timeout(timeout), Ok(HostEvent::Connected(1))));
+        assert!(matches!(host.events.recv_timeout(timeout), Ok(HostEvent::Msg(1,C2S::Hello { protocol: PROTOCOL, .. }))));
+        host.send_to(1, &S2C::Welcome { id:1, host_name:"Host".into(), protocol: PROTOCOL, duration:60, map:0 });
+        assert!(matches!(client.events.recv_timeout(timeout), Ok(ClientEvent::Msg(S2C::Welcome { id:1, .. }))));
+        client.send(&C2S::Fire { dir:[0.,0.,-1.] });
+        let Ok(HostEvent::Msg(1,C2S::Fire {dir})) = host.events.recv_timeout(timeout) else { panic!("fire missing") };
+        assert_eq!(dir,[0.,0.,-1.]);
+        host.broadcast(&S2C::Hit {by:1,target:0,part:0,dmg:20,hp:80,killed:false,x:0.,y:1.,z:-4.});
+        assert!(matches!(client.events.recv_timeout(timeout), Ok(ClientEvent::Msg(S2C::Hit {hp:80,..}))));
+        client.close();
+        assert!(matches!(host.events.recv_timeout(timeout), Ok(HostEvent::Disconnected(1))));
+        host.shutdown();
+        assert!(matches!(host.events.recv_timeout(timeout), Ok(HostEvent::Stopped)));
+    }
 
     #[test]
     fn legacy_network_messages_without_map_default_to_sandstone() {
@@ -443,14 +480,54 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
 
-        let state = C2S::State { x: 1.5, y: 0.55, z: -2.25, yaw: 0.3, pitch: -0.2 };
+        let state = C2S::State { x: 1.5, y: 0.55, z: -2.25, yaw: 0.3, pitch: -0.2, crouch: true };
         let decoded: C2S = serde_json::from_str(encode_c2s(&state).trim()).unwrap();
         match decoded {
-            C2S::State { x, y, z, yaw, pitch } => {
+            C2S::State { x, y, z, yaw, pitch, crouch } => {
                 assert_eq!((x, y, z), (1.5, 0.55, -2.25));
                 assert!((yaw - 0.3).abs() < 1e-6 && (pitch + 0.2).abs() < 1e-6);
+                assert!(crouch);
             }
             other => panic!("unexpected {other:?}"),
         }
+
+        // Legacy peers that never send `crouch` must decode as standing.
+        let legacy_state: C2S = serde_json::from_str(
+            r#"{"t":"state","x":1.0,"y":0.0,"z":2.0,"yaw":0.0,"pitch":0.0}"#,
+        )
+        .unwrap();
+        match legacy_state {
+            C2S::State { crouch, .. } => assert!(!crouch),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let snap = PlayerSnap {
+            id: 2,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            score: 10,
+            kills: 0,
+            headshots: 0,
+            shots: 1,
+            hits: 0,
+            damage: 0,
+            streak: 0,
+            best_streak: 0,
+            hp: 100,
+            alive: true,
+            crouch: true,
+            respawn_ms: 0,
+            invuln_ms: 0,
+        };
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        let mut snap_obj: serde_json::Value = serde_json::from_str(&snap_json).unwrap();
+        snap_obj.as_object_mut().unwrap().remove("crouch");
+        let legacy_snap: PlayerSnap = serde_json::from_value(snap_obj).unwrap();
+        assert!(!legacy_snap.crouch);
+        let back: PlayerSnap = serde_json::from_str(&snap_json).unwrap();
+        assert!(back.crouch);
     }
 }

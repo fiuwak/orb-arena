@@ -14,7 +14,7 @@ fn fmt_time(secs: f32) -> String {
 /// Shown timer: remaining match time, or elapsed time in the endless mode.
 fn hud_time(g: &Game) -> f32 {
     if g.mode.endless() {
-        (g.elapsed - g.pre_t.max(0.0)).max(0.0)
+        g.elapsed
     } else {
         g.time_left
     }
@@ -147,6 +147,19 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
         let sy = if online { 196.0 } else { lr.position.y + 106.0 };
         let _ = chip(c, &fm, lr.position.x + 176.0, sy, 11, gold(), &format!("СЕРИЯ x{}", streak));
     }
+    if app.profile.weapon.rust_active() && !paused && !pre && me_alive {
+        let y = if online { 218.0 } else { 147.0 };
+        let stance = match me {
+            Some(p) if !p.grounded => "В ВОЗДУХЕ",
+            Some(p) if p.crouch_amt > 0.5 => "ПРИСЕД",
+            _ => "СТОЯ",
+        };
+        let burst = g.weapon.kick.burst_len();
+        c.draw_rect(rect(left_x, y, 360.0, 32.0), ca(0.018, 0.028, 0.055, 0.78));
+        text_l(c, &fm, left_x + 12.0, y + 21.0, 13, accent(), &format!("AK · RUST  /  {stance}"));
+        let label = if burst == 0 { "ГОТОВ".to_owned() } else { format!("ОЧЕРЕДЬ  {burst}") };
+        text_r(c, &fm, left_x + 346.0, y + 21.0, 13, text_col(), &label);
+    }
 
     // ---------------------------------------------------------- online leaderboard (top right)
     if online {
@@ -229,6 +242,16 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
     let show_crosshair = !paused && (!online || me_alive);
     if show_crosshair {
         let a = if pre { 0.35 } else { 1.0 };
+        let spread = app.profile.weapon.radius();
+        if spread > 0.0 && !pre {
+            let r = h * 0.5 * spread.to_radians().tan() / (app.aim.fov(app.profile.fov).to_radians() * 0.5).tan();
+            if r > 3.0 {
+                for i in 0..12 {
+                    let (sn, cs) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+                    c.draw_circle(v2(cx + cs*r, cy + sn*r), 1.0, with_a(color, 0.68));
+                }
+            }
+        }
         draw_crosshair(c, v2(cx, cy), color, app.profile.crosshair_scale, g.shot_pulse, a);
         // hitmarker
         if g.hitmarker_t > 0.0 && !pre {
@@ -324,7 +347,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
     // ---------------------------------------------------------- controls hint (first seconds)
     if !paused && !pre && g.elapsed < 7.0 && !online {
         let a = if g.elapsed < 5.5 { 1.0 } else { ((7.0 - g.elapsed) / 1.5).clamp(0.0, 1.0) };
-        text_r(c, &fm, w - 28.0, h - 26.0, 12, ca(0.60, 0.68, 0.84, 0.7 * a), "WASD — ДВИЖЕНИЕ  ·  ПРОБЕЛ — ПРЫЖОК  ·  ЛКМ — ОГОНЬ  ·  ESC — ПАУЗА");
+        text_r(c, &fm, w - 28.0, h - 26.0, 12, ca(0.60, 0.68, 0.84, 0.7 * a), "WASD — ДВИЖЕНИЕ  ·  ПРОБЕЛ — ПРЫЖОК  ·  CTRL — ПРИСЕД  ·  ЛКМ — ОГОНЬ  ·  ПКМ — ПРИЦЕЛ  ·  ESC — ПАУЗА");
     }
 
     // ---------------------------------------------------------- pre-start banner
@@ -369,6 +392,7 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
         c.draw_rect(rect(0.0, 0.0, w, h), ca(0.010, 0.018, 0.038, 0.80));
         let pw = 640.0;
         let ph = 560.0;
+        let cx = cx - 290.0;
         let pr = rect(cx - pw * 0.5, cy - ph * 0.5, pw, ph);
         panel(c, pr, accent(), 0.96);
         let px = pr.position.x + 40.0;
@@ -438,7 +462,133 @@ fn draw_hud_inner(app: &mut App, c: &mut Gd<Control>, s: Vector2, g: &Game) {
             button(app, c, leave_r, "ПОКИНУТЬ МАТЧ", UiAction::PauseLeave, Btn::Danger);
         }
         text_c(c, &fm, cx, pr.position.y + ph - 20.0, 11, dim(), "ESC — ПРОДОЛЖИТЬ");
+        weapon_panel(app, c, pr.position.x + pw + 20.0, pr.position.y);
     }
+}
+
+pub(super) fn weapon_panel(app: &mut App, c: &mut Gd<Control>, x: f32, y: f32) {
+    use crate::weapon::{Control as Edit, Kick, NAMES, NOTES, RUST_RPM};
+    use crate::sim::Rng;
+    use UiAction::Weapon;
+    let fm = app.f_mono.clone();
+    let fh = app.f_head.clone();
+    let fb = app.f_body.clone();
+    let cfg = app.profile.weapon;
+    let recoil = app.recoil_tab;
+    let on = cfg.enabled(recoil);
+    let ink = if on { accent() } else { dim() };
+    let pct = if recoil { cfg.strength[cfg.preset] } else { cfg.intensity };
+    panel(c, rect(x, y, 560.0, 560.0), accent(), 0.98);
+    let x = x + 28.0;
+    text_l(c, &fm, x, y+34.0, 13, accent(), "ОРУЖИЕ  /  ТРЕНИРОВКА");
+    text_r(c, &fm, x+504.0, y+34.0, 12, muted(), "АВТОСОХРАНЕНИЕ");
+    for (i, title) in ["РАЗБРОС", "ОТДАЧА"].iter().enumerate() {
+        let selected = recoil == (i == 1);
+        let left = x + 258.0 * i as f32;
+        button(app, c, rect(left, y+50.0, 246.0, 44.0), title, Weapon(Edit::Tab(i == 1)),
+            if selected { Btn::Primary } else { Btn::Secondary });
+        if cfg.enabled(i == 1) {
+            c.draw_circle(v2(left+22.0, y+72.0), 4.0, if selected { dark_text() } else { accent() });
+        }
+    }
+    text_l(c, &fh, x, y+138.0, 21, text_col(), if recoil { "Отдача камеры" } else { "Разброс пуль" });
+    if recoil && cfg.rust_active() {
+        text_l(c, &fm, x+210.0, y+136.0, 13, accent(), &format!("{RUST_RPM} ВЫСТР./МИН"));
+    }
+    let switch = rect(x+380.0, y+110.0, 124.0, 40.0);
+    let fill = if on { ca(0.08,0.28,0.40,1.0) } else { ca(0.06,0.09,0.15,1.0) };
+    c.draw_rect(switch, fill);
+    c.draw_rect_ex(switch, if inside(switch, app.mouse_pos) { text_col() } else { ink }).filled(false).done();
+    c.draw_circle(v2(x+if on {483.0} else {401.0}, y+130.0), 9.0, ink);
+    text_c(c, &fm, x+if on {424.0} else {458.0}, y+130.0, 14, text_col(), if on { "ВКЛ" } else { "ВЫКЛ" });
+    app.zones.push(Zone { rect: switch, action: Weapon(Edit::Switch) });
+
+    let center = v2(x+393.0, y+254.0);
+    let preview = rect(x+282.0, y+166.0, 222.0, 176.0);
+    c.draw_rect(preview, ca(0.012,0.026,0.052,1.0));
+    for i in -4..=4 {
+        let d = i as f32*20.0;
+        let line = ca(0.3,0.62,0.84,if i==0 {0.32} else {0.11});
+        c.draw_rect(rect(center.x+d,center.y-84.0,1.0,168.0),line);
+        c.draw_rect(rect(center.x-100.0,center.y+d,200.0,1.0),line);
+    }
+    if recoil && on {
+        for (i, title) in NAMES.iter().enumerate() {
+            button(app, c, rect(x, y+166.0+46.0*i as f32, 262.0, 38.0), title, Weapon(Edit::Choose(i)),
+                if cfg.preset == i { Btn::Primary } else { Btn::Secondary });
+        }
+        // Paired samples use identical seeds so only posture changes between columns.
+        // Preview randomness never advances the player's live sequence.
+        let mut trace = |origin: Vector2, scale: f32, stance: f32, seed: u64, color: Color, dots: bool| {
+            let mut rng = Rng::new(seed);
+            let mut kick = Kick::default();
+            let mut prev = None;
+            for i in 0..12 {
+                let dot = origin + v2(kick.side, -kick.rise) * scale;
+                if let Some(p) = prev { c.draw_line(p, dot, color); }
+                if dots {
+                    c.draw_circle(dot, if i==0 {4.0} else {2.65}, if i==0 {text_col()} else {color});
+                }
+                prev = Some(dot);
+                kick.push(cfg, stance, &mut rng);
+                kick.advance(cfg.interval(), cfg);
+            }
+        };
+        if cfg.rust_active() {
+            for (dx, stance, tint) in [(-83.0, 0.0, accent()), (28.0, 1.0, green())] {
+                let origin = center + v2(dx, 73.0);
+                for seed in [11, 33, 54] {
+                    trace(origin, 6.0, stance, seed, with_a(tint, 0.35), false);
+                }
+                trace(origin, 6.0, stance, 70, tint, true);
+            }
+            text_c(c, &fm, center.x-55.0, y+181.0, 12, accent(), "СТОЯ");
+            text_c(c, &fm, center.x+55.0, y+181.0, 12, green(), "ПРИСЕД");
+        } else {
+            trace(center + v2(0.0,68.0), 7.6, 0.0, 70, accent(), true);
+        }
+    } else {
+        let title = if !on { "БЕЗ ЭФФЕКТА".to_owned() } else { format!("РАДИУС  {:.2}°",cfg.radius()) };
+        text_l(c,&fm,x,y+198.0,16,ink,&title);
+        let detail = match (recoil,on) {
+            (true,_) => "Камера остаётся на месте. Включите отдачу для выбора профиля.",
+            (_,false) => "Каждый выстрел идёт в центр прицела. Отдача настраивается отдельно.",
+            _ => "Точка попадания случайна внутри круга. Чем выше значение, тем шире круг.",
+        };
+        text_wrap(c,&fb,x,y+222.0,255.0,17,23.0,muted(),detail);
+        if on {
+            for i in 1..=64 {
+                let (s,cos) = (i as f32 * 2.4).sin_cos();
+                let r = (i as f32/64.0).sqrt()*cfg.radius()*31.0;
+                c.draw_circle(center+v2(cos*r,s*r),2.1,accent());
+            }
+        }
+        c.draw_circle(center,4.0,text_col());
+    }
+    let caption = if !on { "Параметры доступны после включения." }
+        else if recoil { NOTES[cfg.preset] } else { "Пунктир у прицела показывает границу разброса." };
+    text_l(c,&fb,x,y+369.0,16,muted(),caption);
+    text_l(c,&fh,x,y+405.0,18,if on { text_col() } else { dim() },if recoil { "Сила профиля" } else { "Интенсивность" });
+    text_r(c,&fm,x+504.0,y+405.0,18,ink,&format!("{pct}%"));
+    let style = if on {Btn::Secondary} else {Btn::Disabled};
+    for (off,label,delta) in [(0.0,"−",-5),(456.0,"+",5)] {
+        let limit = (pct == 5 && delta < 0) || (pct == 200 && delta > 0);
+        button(app,c,rect(x+off,y+417.0,48.0,38.0),label,Weapon(Edit::Adjust(delta)),if limit {Btn::Disabled} else {style});
+    }
+    c.draw_rect(rect(x+62.0,y+433.0,380.0,6.0),ca(0.15,0.22,0.31,1.0));
+    let progress = 380.0*(pct as f32-5.0)/195.0;
+    c.draw_rect(rect(x+62.0,y+433.0,progress,6.0),ink);
+    c.draw_circle(v2(x+62.0+progress,y+436.0),6.5,ink);
+    if on {
+        for i in 1..=40 {
+            let step = 380.0/39.0;
+            let r = rect(x+62.0+(i as f32-1.5)*step,y+417.0,step,38.0);
+            app.zones.push(Zone { rect:r,action:Weapon(Edit::Adjust(i*5-pct as i16)) });
+        }
+    }
+    button(app,c,rect(x,y+469.0,504.0,36.0),"R   /   СБРОСИТЬ ДО 100%",Weapon(Edit::Reset),style);
+    text_c(c,&fm,x+252.0,y+523.0,12,muted(),"TAB  ВКЛАДКА    ·    ПРОБЕЛ  ВКЛ / ВЫКЛ");
+    text_c(c,&fm,x+252.0,y+542.0,12,muted(),"← →  СИЛА    ·    ↑ ↓  ПРОФИЛЬ");
 }
 
 fn draw_feed(c: &mut Gd<Control>, fb: &Gd<Font>, fm: &Gd<Font>, g: &Game, h: f32) {

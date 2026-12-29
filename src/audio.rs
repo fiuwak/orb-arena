@@ -235,6 +235,13 @@ impl AudioKit {
         }
     }
 
+    pub fn stop_all(&mut self) {
+        for player in &mut self.players {
+            player.stop();
+            player.set_stream(None::<&Gd<godot::classes::AudioStream>>);
+        }
+    }
+
     pub fn play(&mut self, key: &str, volume_db: f32, pitch: f32) {
         if self.players.is_empty() {
             return;

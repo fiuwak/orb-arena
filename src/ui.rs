@@ -4,6 +4,7 @@ use godot::classes::{Control, Font};
 use godot::prelude::*;
 
 mod hud;
+mod hall;
 mod lobby;
 mod screens;
 
@@ -552,12 +553,13 @@ pub fn draw_toast(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     };
     let f = app.f_body.clone();
     let fb = app.f_head.clone();
-    let text = truncate(&f, 18, &t.text, s.x * 0.6);
+    let hall=app.screen==Screen::Hall;
+    let text = truncate(&f, 18, &t.text, if hall{760.}else{s.x*0.6});
     let tw = measure(&f, 18, &text);
     let w = tw + 78.0;
     let h = 48.0;
-    let x = (s.x - w) * 0.5;
-    let y = s.y - 84.0 - (1.0 - a) * 14.0;
+    let x = if hall{(s.x+1440.)*0.5-88.-w}else{(s.x-w)*0.5};
+    let y = if hall{27.}else{s.y - 84.0 - (1.0 - a) * 14.0};
     let r = rect(x, y, w, h);
     c.draw_rect(r, ca(0.03, 0.045, 0.08, 0.96 * a));
     c.draw_rect_ex(r, ca(col.r, col.g, col.b, 0.7 * a))
@@ -578,6 +580,9 @@ pub fn draw_toast(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
 pub fn draw(app: &mut App, c: &mut Gd<Control>, size: Vector2) {
     app.zones.clear();
     match app.screen {
+        Screen::Hall=>hall::menu(app,c,size),
+        Screen::Drill=>hall::play(app,c,size),
+        Screen::Report=>hall::report(app,c,size),
         Screen::Main => screens::draw_main(app, c, size),
         Screen::Solo => screens::draw_solo(app, c, size),
         Screen::HostSetup => screens::draw_host_setup(app, c, size),

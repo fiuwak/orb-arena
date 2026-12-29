@@ -2,10 +2,14 @@ use godot::builtin::Vector3;
 
 pub const ARENA_HALF: f32 = 36.0;
 pub const EYE_HEIGHT: f32 = 1.65;
+/// Camera height while fully crouched (CTRL / C).
+pub const CROUCH_EYE_HEIGHT: f32 = 1.05;
 pub const PLAYER_RADIUS: f32 = 0.45;
 
 /// Player movement constants shared by solo, host and client input physics.
 pub const MOVE_SPEED: f32 = 6.3;
+/// Crouch-walk speed: slower and quieter, smaller hitbox and eye height.
+pub const CROUCH_SPEED: f32 = 3.2;
 /// Maximum ledge height that can be climbed simply by walking into it.
 pub const STEP_UP: f32 = 0.68;
 pub const JUMP_SPEED: f32 = 7.0;
@@ -21,15 +25,17 @@ pub enum MapId {
     Foundry,
     SkyGarden,
     OldArena,
+    Dust2,
 }
 
 impl MapId {
-    pub const ALL: [MapId; 5] = [
+    pub const ALL: [MapId; 6] = [
         MapId::Sandstone,
         MapId::FrostPort,
         MapId::Foundry,
         MapId::SkyGarden,
         MapId::OldArena,
+        MapId::Dust2,
     ];
 
     pub fn id(self) -> u8 {
@@ -39,6 +45,7 @@ impl MapId {
             MapId::Foundry => 2,
             MapId::SkyGarden => 3,
             MapId::OldArena => 4,
+            MapId::Dust2 => 5,
         }
     }
 
@@ -48,6 +55,7 @@ impl MapId {
             2 => MapId::Foundry,
             3 => MapId::SkyGarden,
             4 => MapId::OldArena,
+            5 => MapId::Dust2,
             _ => MapId::Sandstone,
         }
     }
@@ -58,6 +66,7 @@ impl MapId {
             "foundry" | "2" => MapId::Foundry,
             "sky_garden" | "garden" | "sky" | "3" => MapId::SkyGarden,
             "old_arena" | "old" | "classic" | "orb_arena" | "arena" | "4" => MapId::OldArena,
+            "dust2" | "dust_2" | "d2" | "5" => MapId::Dust2,
             _ => MapId::Sandstone,
         }
     }
@@ -69,6 +78,7 @@ impl MapId {
             MapId::Foundry => "foundry",
             MapId::SkyGarden => "sky_garden",
             MapId::OldArena => "old_arena",
+            MapId::Dust2 => "dust2",
         }
     }
 
@@ -79,16 +89,18 @@ impl MapId {
             MapId::Foundry => "FOUNDRY",
             MapId::SkyGarden => "SKY GARDEN",
             MapId::OldArena => "OLD ARENA",
+            MapId::Dust2 => "DUST2",
         }
     }
 
     pub fn desc(self) -> &'static str {
         match self {
-            MapId::Sandstone => "Дух Dust2: центр, туннели и два плато",
+            MapId::Sandstone => "Sandstone: Long A, туннели B, мост и плато",
             MapId::FrostPort => "Ледовый порт: доки, краны, платформа",
             MapId::Foundry => "Литейный цех: корпуса, конвейеры, печь",
             MapId::SkyGarden => "Небесный сад: террасы, колонны и сцена",
             MapId::OldArena => "Оригинал: ядро, колонны, контейнеры",
+            MapId::Dust2 => "Классика CS: Long A, Mid с xbox, Catwalk, туннели B",
         }
     }
 }
@@ -208,104 +220,215 @@ impl MapBuilder {
 
 // ================================================================== map builders
 
+/// Standoff 2 "Sandstone" rework: tight Long/Tunnel doors, a mid gate and
+/// raised bridge, CT catwalks and two 0.5 m site plateaus with corner towers.
 fn build_sandstone() -> MapBuilder {
     let mut m = MapBuilder::new();
 
-    // Buildings separating mid from long / tunnels.
-    m.building(6.5, 25.0, 3.0, 19.0, 5.2);
-    m.building(-25.0, -6.5, 3.0, 19.0, 5.2);
+    // Mid-flanking blocks (split heights break the roofline).
+    m.building(6.0, 15.0, -2.0, 14.0, 5.2);
+    m.building(15.0, 24.0, -2.0, 14.0, 4.7);
+    m.building(-15.0, -6.0, -2.0, 14.0, 5.2);
+    m.building(-24.0, -15.0, -2.0, 14.0, 4.7);
 
-    // A site (NE) and B site (NW) raised platforms (step-up 0.30).
-    m.plat(14.0, 35.4, -35.4, -12.0, 0.30);
-    m.plat(-35.4, -14.0, -35.4, -12.0, 0.30);
+    // Outer Long (east) and Tunnel (west) walls.
+    m.building(30.0, 35.6, -10.0, 15.0, 4.4);
+    m.building(-35.6, -30.0, -10.0, 15.0, 4.4);
 
-    // Long doors (east) and tunnel doors (west), gap 3.8.
-    m.wall(25.0, 28.1, 7.75, 8.25, 4.4);
-    m.wall(31.9, 36.0, 7.75, 8.25, 4.4);
-    m.wall(-36.0, -31.9, 7.75, 8.25, 4.4);
-    m.wall(-28.1, -25.0, 7.75, 8.25, 4.4);
+    // Houses framing CT mid.
+    m.building(6.0, 13.0, -25.0, -6.0, 5.0);
+    m.building(-13.0, -6.0, -25.0, -6.0, 5.0);
 
-    // Mid doors at z = -2, gap x in [-1.8, 1.8].
-    m.wall(-13.5, -1.8, -2.25, -1.75, 4.4);
-    m.wall(1.8, 13.5, -2.25, -1.75, 4.4);
+    // Long door (east) and tunnel door (west): 2.6 m gap at x = +/-27.
+    m.wall(24.0, 25.7, 15.0, 15.8, 4.4);
+    m.wall(28.3, 35.6, 15.0, 15.8, 4.4);
+    m.wall(-35.6, -28.3, 15.0, 15.8, 4.4);
+    m.wall(-25.7, -24.0, 15.0, 15.8, 4.4);
 
-    // Site boundary walls.
-    m.wall(-13.95, -13.25, -23.0, -12.0, 4.4);
-    m.wall(13.25, 13.95, -23.0, -15.0, 4.4);
+    // Mid gate narrowing the corridor to a 5.2 m gap.
+    m.wall(-6.0, -2.6, 5.2, 6.0, 4.2);
+    m.wall(2.6, 6.0, 5.2, 6.0, 4.2);
 
-    // Catwalk: raised 0.65 plus a 0.35 step.
-    m.plat(7.0, 13.0, -12.5, -4.5, 0.65);
-    m.plat(7.0, 13.0, -4.5, -2.5, 0.35);
+    // Raised mid bridge, two CT catwalks, A/B plateaus.
+    m.plat(-2.0, 2.0, -2.0, 2.0, 0.60);
+    m.plat(6.0, 13.0, -6.0, -2.0, 0.45);
+    m.plat(-13.0, -6.0, -6.0, -2.0, 0.45);
+    m.plat(22.0, 33.0, -33.0, -24.5, 0.50);
+    m.plat(-33.0, -22.0, -33.0, -24.5, 0.50);
+
+    // Site towers.
+    m.r(26.0, 28.2, -30.8, -28.6, 4.4, 4);
+    m.r(-28.2, -26.0, -30.8, -28.6, 4.4, 4);
+
+    // A site cover.
+    m.c(17.5, -17.5, 1.0, 1.6);
+    m.c(20.0, -22.0, 0.9, 1.45);
+    m.c(28.5, -18.0, 1.1, 1.7);
+    m.c(31.5, -14.0, 0.9, 1.3);
+    m.c(16.0, -29.5, 0.9, 1.5);
+    m.c(26.0, -13.0, 0.9, 1.35);
+    m.r(17.0, 20.5, -12.0, -11.2, 1.15, 3);
+
+    // B site cover (mirrored).
+    m.c(-17.5, -17.5, 1.0, 1.6);
+    m.c(-20.0, -22.0, 0.9, 1.45);
+    m.c(-28.5, -18.0, 1.1, 1.7);
+    m.c(-31.5, -14.0, 0.9, 1.3);
+    m.c(-16.0, -29.5, 0.9, 1.5);
+    m.c(-26.0, -13.0, 0.9, 1.35);
+    m.r(-20.5, -17.0, -12.0, -11.2, 1.15, 3);
+
+    // Long & Tunnel cover.
+    m.c(24.9, 6.0, 0.7, 1.25);
+    m.c(29.2, 0.0, 0.7, 1.25);
+    m.c(27.0, -6.5, 0.8, 1.3);
+    m.c(-24.9, 6.0, 0.7, 1.25);
+    m.c(-29.2, 0.0, 0.7, 1.25);
+    m.c(-27.0, -6.5, 0.8, 1.3);
+
+    // Mid & CT cover.
+    m.c(-4.2, 11.5, 0.8, 1.3);
+    m.c(4.0, 10.0, 0.8, 1.35);
+    m.c(-3.8, -10.5, 0.7, 1.2);
+    m.c(-5.0, -31.5, 0.8, 1.35);
+    m.c(5.0, -31.5, 0.8, 1.35);
 
     // T spawn cover.
-    m.c(-10.5, 26.5, 0.8, 1.2);
-    m.c(14.5, 27.0, 0.8, 1.2);
-    m.c(10.0, 21.8, 0.8, 1.2);
-
-    // CT spawn cover.
-    m.c(-7.5, -28.5, 0.8, 1.2);
-    m.c(7.5, -28.0, 0.8, 1.2);
-    m.r(-1.3, 1.3, -29.85, -29.15, 1.1, 3);
-
-    // Mid cover.
-    m.c(0.0, 4.0, 0.9, 1.3);
-    m.c(-4.6, 10.5, 0.7, 1.0);
-    m.c(4.9, 16.5, 0.7, 1.1);
-
-    // CT area cover.
-    m.c(-5.5, -14.5, 0.9, 1.4);
-    m.r(4.0, 7.2, -20.9, -20.0, 1.15, 3);
-
-    // A site crates.
-    m.c(19.0, -17.0, 0.9, 1.7);
-    m.c(19.0, -19.8, 0.8, 1.4);
-    m.c(28.5, -15.5, 1.0, 1.8);
-    m.c(30.5, -27.5, 1.2, 2.2);
-    m.c(24.5, -25.0, 0.8, 1.3);
-    m.c(16.0, -29.0, 0.8, 1.5);
-    m.r(21.4, 22.4, -32.4, -31.4, 3.6, 4);
-
-    // B site crates (mirrored).
-    m.c(-19.0, -17.0, 0.9, 1.7);
-    m.c(-19.0, -19.8, 0.8, 1.4);
-    m.c(-28.5, -15.5, 1.0, 1.8);
-    m.c(-30.5, -27.5, 1.2, 2.2);
-    m.c(-24.5, -25.0, 0.8, 1.3);
-    m.c(-16.0, -29.0, 0.8, 1.5);
-    m.r(-22.4, -21.4, -32.4, -31.4, 3.6, 4);
-
-    // Long & tunnels crates.
-    m.c(33.5, 16.0, 0.9, 1.3);
-    m.c(-33.5, 15.5, 0.9, 1.3);
-    m.c(27.3, 3.8, 0.8, 1.1);
-    m.c(-27.3, 3.8, 0.8, 1.1);
+    m.c(0.0, 24.0, 0.9, 1.4);
+    m.c(-6.5, 30.5, 0.8, 1.25);
+    m.c(6.5, 31.0, 0.8, 1.25);
+    m.c(-16.0, 24.0, 0.9, 1.4);
+    m.c(16.0, 24.0, 0.9, 1.4);
+    m.c(12.5, 29.0, 0.8, 1.2);
 
     m.spawns = vec![
-        (-10.5, -31.2), (-5.0, -32.8), (0.5, -33.2), (5.5, -32.5), (11.0, -31.0),
-        (-11.0, -26.0), (11.5, -26.0), (2.0, -24.8),
-        (-8.0, 31.5), (-3.0, 33.0), (2.0, 31.0), (7.0, 32.5), (12.0, 31.0),
-        (17.0, 26.5), (22.0, 30.5), (-18.0, 30.5),
+        (-8.0, -32.0), (-3.0, -33.4), (2.5, -33.6), (8.0, -32.2),
+        (-10.0, -28.5), (10.0, -28.5), (-4.0, -27.5), (4.0, -27.5),
+        (-10.0, 32.5), (-4.5, 33.4), (1.0, 32.8), (6.5, 33.6),
+        (11.5, 31.5), (-14.0, 29.0), (14.5, 29.5), (-2.0, 27.0),
     ];
     m.static_defs = vec![
-        (3.5, 8.0), (-3.0, 15.5), (30.0, 15.0), (30.0, -5.0), (-30.0, 13.0), (-30.5, -7.5),
-        (17.0, -7.0), (22.0, -5.0), (-17.0, -7.0), (-22.0, -5.0), (0.0, 26.0), (-6.0, -17.0),
-        (5.0, -9.5), (0.0, -26.0), (-11.0, 22.0), (17.0, 21.0), (-20.0, 24.5), (24.0, 25.0),
+        (0.0, 21.0), (0.0, 12.5), (0.0, 8.0), (0.0, -4.0), (0.0, -14.0), (0.0, -22.0), (0.0, -30.5),
+        (27.0, 11.0), (27.0, 2.5), (27.0, -4.0),
+        (-27.0, 11.0), (-27.0, 2.5), (-27.0, -4.0),
+        (15.5, -13.5), (-15.5, -13.5), (23.0, -20.0),
     ];
     m.lanes = vec![
-        Lane { x: 30.0, z: 13.5, along_x: false, amp: 4.0, speed: 2.4 },
-        Lane { x: -30.0, z: 13.5, along_x: false, amp: 4.0, speed: 2.4 },
-        Lane { x: 3.0, z: 24.5, along_x: true, amp: 6.0, speed: 2.2 },
-        Lane { x: 0.0, z: 10.2, along_x: false, amp: 4.0, speed: 2.6 },
-        Lane { x: 0.0, z: -17.0, along_x: true, amp: 5.5, speed: 2.4 },
-        Lane { x: 20.0, z: -6.5, along_x: true, amp: 3.0, speed: 2.6 },
-        Lane { x: -20.0, z: -6.5, along_x: true, amp: 3.0, speed: 2.6 },
-        Lane { x: 0.0, z: -26.0, along_x: true, amp: 3.5, speed: 2.2 },
-        Lane { x: 0.0, z: 32.8, along_x: true, amp: 5.0, speed: 2.4 },
+        Lane { x: 0.0, z: 9.0, along_x: false, amp: 3.5, speed: 2.5 },
+        Lane { x: 0.0, z: -14.0, along_x: false, amp: 5.5, speed: 2.4 },
+        Lane { x: 0.0, z: 28.5, along_x: true, amp: 7.0, speed: 2.5 },
+        Lane { x: 0.0, z: 21.5, along_x: true, amp: 7.0, speed: 2.5 },
+        Lane { x: 27.0, z: 20.0, along_x: false, amp: 4.5, speed: 2.4 },
+        Lane { x: 27.0, z: 4.0, along_x: false, amp: 8.0, speed: 2.4 },
+        Lane { x: -27.0, z: 20.0, along_x: false, amp: 4.5, speed: 2.4 },
+        Lane { x: -27.0, z: 4.0, along_x: false, amp: 8.0, speed: 2.4 },
+        Lane { x: 19.5, z: -15.0, along_x: true, amp: 4.5, speed: 2.5 },
+        Lane { x: -19.5, z: -15.0, along_x: true, amp: 4.5, speed: 2.5 },
+        Lane { x: 20.0, z: -28.0, along_x: false, amp: 4.0, speed: 2.4 },
+        Lane { x: -20.0, z: -28.0, along_x: false, amp: 4.0, speed: 2.4 },
+        Lane { x: 0.0, z: -29.5, along_x: true, amp: 6.0, speed: 2.3 },
     ];
     m.micro_defs = vec![
-        (0.0, 12.0), (3.5, 6.5), (-3.5, 2.0), (2.5, 15.0), (30.0, 20.0), (-30.0, 20.0),
-        (30.0, -6.0), (-30.0, -6.0), (18.0, -7.0), (-18.0, -7.0), (22.0, 11.0), (-22.0, 11.0),
-        (7.0, -7.0), (-7.0, -7.0), (0.0, -17.0), (0.0, 25.0),
+        (0.0, 18.0), (0.0, 13.0), (0.0, 3.5), (0.0, -12.0), (0.0, -26.0),
+        (20.0, -17.0), (-20.0, -17.0), (26.0, -10.5), (-26.0, -10.5),
+        (32.0, -18.0), (-32.0, -18.0), (20.0, 27.0), (-20.0, 27.0),
+    ];
+    m
+}
+
+/// Dust2-inspired layout: T spawn south, CT spawn north, Long A to the east,
+/// Tunnels B to the west, mid with xbox, mid doors and a catwalk toward A.
+fn build_dust2() -> MapBuilder {
+    let mut m = MapBuilder::new();
+
+    // Mid-flanking blocks separating mid from Long / Tunnels.
+    m.building(4.8, 23.5, 4.0, 16.0, 5.0);
+    m.building(4.8, 23.5, -8.0, 4.0, 5.4);
+    m.building(-23.5, -4.8, 4.0, 16.0, 4.8);
+    m.building(-23.5, -4.8, -8.0, 4.0, 5.3);
+
+    // Outer Long / Tunnel walls.
+    m.building(32.0, 35.6, -11.0, 16.0, 4.6);
+    m.building(-35.6, -32.0, -11.0, 16.0, 4.6);
+
+    // CT short house and B window house.
+    m.building(4.8, 12.0, -25.5, -12.5, 5.0);
+    m.building(-13.5, -4.8, -25.5, -12.5, 5.0);
+
+    // Mid doors (z = -0.3..-1.1), 3.2 m gap.
+    m.wall(-4.8, -1.6, -1.1, -0.3, 4.0);
+    m.wall(1.6, 4.8, -1.1, -0.3, 4.0);
+
+    // Long doors (east) and tunnel doors (west), 3.4 m gap.
+    m.wall(23.5, 27.1, 17.0, 17.8, 4.4);
+    m.wall(30.5, 35.6, 17.0, 17.8, 4.4);
+    m.wall(-27.1, -23.5, 17.0, 17.8, 4.4);
+    m.wall(-35.6, -30.5, 17.0, 17.8, 4.4);
+
+    // Catwalk toward A, A and B site plateaus.
+    m.plat(4.8, 13.5, -12.5, -8.0, 0.45);
+    m.plat(28.5, 34.6, -21.5, -16.5, 0.35);
+    m.plat(-34.6, -28.5, -21.5, -16.5, 0.35);
+
+    // T spawn cover.
+    m.c(0.0, 26.0, 0.9, 1.4);
+    m.c(-6.0, 29.5, 0.8, 1.3);
+    m.c(8.0, 28.0, 0.9, 1.45);
+    m.c(14.5, 24.0, 0.8, 1.25);
+    m.c(-13.0, 24.5, 0.8, 1.25);
+
+    // Mid: xbox and a door-side crate.
+    m.c(-2.6, 9.0, 0.8, 1.3);
+    m.c(2.4, 12.0, 0.7, 1.2);
+
+    // A site cover.
+    m.c(24.5, -20.0, 1.1, 1.6);
+    m.c(26.9, -20.6, 0.9, 1.4);
+    m.c(19.0, -27.5, 1.0, 1.5);
+    m.c(30.5, -28.5, 1.2, 1.8);
+
+    // B site cover.
+    m.c(-24.5, -20.0, 1.1, 1.6);
+    m.c(-27.0, -20.8, 0.9, 1.4);
+    m.c(-19.0, -27.5, 1.0, 1.5);
+    m.c(-30.5, -28.5, 1.2, 1.8);
+
+    // Barriers and corner towers.
+    m.r(15.0, 18.5, -18.0, -17.2, 1.15, 3);
+    m.r(-24.0, -21.0, -14.2, -13.4, 1.2, 3);
+    m.r(15.0, 17.2, -32.5, -30.3, 4.2, 4);
+    m.r(-17.2, -15.0, -32.5, -30.3, 4.2, 4);
+
+    m.spawns = vec![
+        (-10.5, -30.5), (-5.5, -32.8), (0.0, -33.2), (5.5, -32.8),
+        (10.5, -30.5), (-8.0, -27.0), (8.0, -27.0), (0.0, -28.5),
+        (-11.5, 32.0), (-6.0, 33.2), (0.0, 32.5), (6.0, 33.0),
+        (12.0, 31.5), (-16.0, 29.5), (17.5, 29.0), (21.5, 27.0),
+    ];
+    m.static_defs = vec![
+        (0.0, 14.0), (0.0, 4.5), (0.0, -6.0), (0.0, -15.0), (0.0, -22.0), (0.0, -31.0),
+        (28.8, 21.5), (28.8, 13.5), (28.8, 6.0), (28.8, -2.0), (28.8, -9.5),
+        (-28.8, 21.5), (-28.8, 13.0), (-28.8, 5.0), (-28.8, -3.5), (-28.8, -9.5),
+        (15.0, -14.5), (20.0, -23.0), (26.0, -25.5), (31.5, -14.5), (19.5, -31.0), (10.5, -29.0),
+        (-17.0, -15.0), (-20.0, -23.0), (-26.0, -25.5), (-31.5, -23.5), (-31.5, -14.5), (-19.5, -31.0), (-10.5, -29.0),
+    ];
+    m.lanes = vec![
+        Lane { x: 28.8, z: 9.0, along_x: false, amp: 6.5, speed: 2.4 },
+        Lane { x: -28.8, z: 9.0, along_x: false, amp: 6.5, speed: 2.4 },
+        Lane { x: 0.0, z: 9.5, along_x: false, amp: 5.5, speed: 2.6 },
+        Lane { x: 0.0, z: -15.0, along_x: false, amp: 6.0, speed: 2.4 },
+        Lane { x: 0.0, z: 23.0, along_x: true, amp: 7.0, speed: 2.5 },
+        Lane { x: 21.0, z: -21.0, along_x: false, amp: 5.0, speed: 2.5 },
+        Lane { x: 26.0, z: -24.0, along_x: true, amp: 5.0, speed: 2.5 },
+        Lane { x: -21.0, z: -21.0, along_x: false, amp: 5.0, speed: 2.5 },
+        Lane { x: -26.0, z: -24.0, along_x: true, amp: 5.0, speed: 2.5 },
+        Lane { x: 0.0, z: -30.0, along_x: true, amp: 7.0, speed: 2.3 },
+    ];
+    m.micro_defs = vec![
+        (0.0, 18.2), (0.0, 6.5), (0.0, -4.5), (0.0, -12.0), (0.0, -18.5), (0.0, 22.0),
+        (15.0, -10.5), (24.5, -14.0), (21.0, -24.5), (26.0, -31.0),
+        (28.8, 11.0), (28.8, -3.0), (-28.8, 10.5), (-28.8, -2.0),
+        (-26.5, -14.5), (-26.0, -31.0), (-10.0, -31.5), (10.0, 21.5),
     ];
     m
 }
@@ -790,6 +913,7 @@ impl MapDef {
             MapId::FrostPort => build_frost_port().finish(id),
             MapId::Foundry => build_foundry().finish(id),
             MapId::SkyGarden => build_sky_garden().finish(id),
+            MapId::Dust2 => build_dust2().finish(id),
         }
     }
 
@@ -988,6 +1112,7 @@ impl MapDef {
         let mut z = pos.z;
         let limit = ARENA_HALF - radius - 0.02;
         for _pass in 0..3 {
+            let before = (x,z);
             x = x.clamp(-limit, limit);
             z = z.clamp(-limit, limit);
             for o in &self.solids {
@@ -1024,6 +1149,7 @@ impl MapDef {
                     }
                 }
             }
+            if before == (x,z) { break; }
         }
         x = x.clamp(-limit, limit);
         z = z.clamp(-limit, limit);
@@ -1038,6 +1164,7 @@ impl MapDef {
         let limit = ARENA_HALF - radius - 0.02;
         let reach = feet_y + STEP_UP;
         for _pass in 0..3 {
+            let before = (x,z);
             x = x.clamp(-limit, limit);
             z = z.clamp(-limit, limit);
             for o in &self.solids {
@@ -1077,6 +1204,7 @@ impl MapDef {
                     }
                 }
             }
+            if before == (x,z) { break; }
         }
         x = x.clamp(-limit, limit);
         z = z.clamp(-limit, limit);
@@ -1151,8 +1279,9 @@ impl MapDef {
             }
         } else {
             let old_y = p.y;
+            let old_vy = vy;
             vy = (vy - GRAVITY * dt).clamp(-MAX_FALL_SPEED, JUMP_SPEED);
-            let mut new_y = old_y + vy * dt;
+            let mut new_y = old_y + (old_vy + vy) * 0.5 * dt;
             if vy <= 0.0 {
                 // Land on the highest surface at or slightly above the feet.
                 let support = self.support_height(p.x, p.z, radius, old_y + STEP_UP);
@@ -1176,6 +1305,16 @@ impl MapDef {
     /// Nearest wall hit distance along a unit ray, up to max_t. Ignores obstacles behind origin.
     pub fn raycast(&self, origin: Vector3, dir: Vector3, max_t: f32) -> f32 {
         let mut best = max_t;
+        if dir.y < -1e-8 {
+            best = best.min(-origin.y / dir.y);
+        }
+        for (start, delta) in [(origin.x,dir.x),(origin.z,dir.z)] {
+            if delta.abs() < 1e-8 { continue; }
+            let distance = (ARENA_HALF.copysign(delta)-start)/delta;
+            if distance > 0.0 && origin.y + dir.y * distance <= 6.0 {
+                best = best.min(distance);
+            }
+        }
         for o in &self.solids {
             let bmin = [o.min_x(), 0.0, o.min_z()];
             let bmax = [o.max_x(), o.h, o.max_z()];
@@ -1307,8 +1446,8 @@ mod tests {
     }
 
     #[test]
-    fn map_registry_round_trips_all_five() {
-        assert_eq!(MapId::ALL.len(), 5);
+    fn map_registry_round_trips_all_six() {
+        assert_eq!(MapId::ALL.len(), 6);
         for (i, id) in MapId::ALL.iter().enumerate() {
             assert_eq!(id.id() as usize, i);
             assert_eq!(MapId::from_id(id.id()), *id);
@@ -1320,11 +1459,15 @@ mod tests {
         for key in ["old", "classic", "orb_arena", "arena", "4"] {
             assert_eq!(MapId::from_key(key), MapId::OldArena);
         }
+        for key in ["dust2", "dust_2", "d2", "5", " DUST2 "] {
+            assert_eq!(MapId::from_key(key), MapId::Dust2);
+        }
+        assert_eq!(MapId::from_id(5), MapId::Dust2);
         assert_eq!(MapId::from_id(255), MapId::Sandstone);
     }
 
     #[test]
-    fn all_five_maps_are_playable_and_well_formed() {
+    fn all_six_maps_are_playable_and_well_formed() {
         for id in MapId::ALL {
             let map = MapDef::from_id(id);
             assert_eq!(map.id, id);
@@ -1373,18 +1516,60 @@ mod tests {
     #[test]
     fn map_geometry_counts_and_old_arena_landmarks() {
         let expected = [
-            (MapId::Sandstone, 16usize, 18usize, 9usize, 13usize),
+            (MapId::Sandstone, 16usize, 16usize, 13usize, 13usize),
             (MapId::FrostPort, 17, 16, 8, 16),
             (MapId::Foundry, 18, 16, 8, 16),
             (MapId::SkyGarden, 16, 16, 8, 16),
+            (MapId::Dust2, 16, 29, 10, 18),
         ];
         for (id, spawns, statics, lanes, micro) in expected {
             let m = MapDef::from_id(id);
+            println!(
+                "{id:?} counts: solids={} spawns={} static={} lanes={} micro={} candidates={}",
+                m.solids.len(),
+                m.player_spawns.len(),
+                m.static_spawns.len(),
+                m.lanes.len(),
+                m.micro_centers.len(),
+                m.spawn_candidates.len(),
+            );
             assert_eq!(m.player_spawns.len(), spawns, "{id:?} spawns");
             assert_eq!(m.static_spawns.len(), statics, "{id:?} static");
             assert_eq!(m.lanes.len(), lanes, "{id:?} lanes");
             assert_eq!(m.micro_centers.len(), micro, "{id:?} micro");
         }
+
+        // Landmark checks for the rebuilt Sandstone: raised mid bridge and both site plateaus.
+        let sand = MapDef::from_id(MapId::Sandstone);
+        for &(cx, cz, hx, hz, h) in &[
+            (0.0f32, 0.0f32, 2.0f32, 2.0f32, 0.60f32),
+            (27.5, -28.75, 5.5, 4.25, 0.50),
+            (-27.5, -28.75, 5.5, 4.25, 0.50),
+        ] {
+            assert!(
+                sand.solids.iter().any(|o| o.style == 6
+                    && (o.cx - cx).abs() < 1e-4
+                    && (o.cz - cz).abs() < 1e-4
+                    && (o.hx - hx).abs() < 1e-4
+                    && (o.hz - hz).abs() < 1e-4
+                    && (o.h - h).abs() < 1e-4),
+                "Sandstone missing platform ({cx},{cz})"
+            );
+        }
+        // Dust2 landmarks: xbox crate in mid, mid doors, A/B plateaus.
+        let d2 = MapDef::from_id(MapId::Dust2);
+        assert!(d2
+            .solids
+            .iter()
+            .any(|o| o.style == 2 && (o.cx + 2.6).abs() < 1e-4 && (o.cz - 9.0).abs() < 1e-4));
+        assert!(d2
+            .solids
+            .iter()
+            .any(|o| o.style == 6 && (o.cx - 31.55).abs() < 1e-4 && (o.cz + 19.0).abs() < 1e-4));
+        assert!(d2
+            .solids
+            .iter()
+            .any(|o| o.style == 6 && (o.cx + 31.55).abs() < 1e-4 && (o.cz + 19.0).abs() < 1e-4));
 
         let old = MapDef::from_id(MapId::OldArena);
         println!(
@@ -1420,6 +1605,19 @@ mod tests {
         assert_eq!(old.lanes.len(), 10);
         assert_eq!(old.micro_centers.len(), 16);
         assert_eq!(old.spawn_candidates.len(), 602);
+    }
+
+    #[test]
+    fn consistent_jump_across_frame_rates_and_impacts_on_arena_shell() {
+        let map = open_map();
+        for fps in [30,60,144,240] {
+            let (_,_,landed,peak,_) = simulate(&map,Vector3::ZERO,Vector3::ZERO,true,fps,1.0/fps as f32);
+            assert!(landed && (peak - 1.225).abs() < 0.004, "{fps} fps: apex {peak}");
+        }
+        let eye = Vector3::new(0.0,1.65,0.0);
+        assert_eq!(map.raycast(eye,Vector3::DOWN,160.0),1.65);
+        assert_eq!(map.raycast(eye,Vector3::LEFT,160.0),ARENA_HALF);
+        assert_eq!(map.raycast(eye,Vector3::UP,160.0),160.0);
     }
 
     #[test]

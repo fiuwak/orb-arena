@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="ORB ARENA" Language="1049" Codepage="1251"
+           Manufacturer="ORB ARENA" Version="$(var.Version)" UpgradeCode="EE5322E7-F8A1-4B12-A4DE-4C32041082D6">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" SummaryCodepage="1251" />
+    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия ORB ARENA." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10">1</Publish>
+    </UI>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLDIR" Name="ORB ARENA">
+            <Directory Id="BIN" Name="bin" />
+            <Directory Id="GODOT" Name=".godot" />
+            <Directory Id="ASSETS" Name="assets"><Directory Id="FONTS" Name="fonts" /></Directory>
+          </Directory>
+      </Directory>
+    </Directory>
+    <ComponentGroup Id="GameFiles">
+      <Component Id="Runtime" Directory="INSTALLDIR" Guid="039A8C63-E61E-434D-AF66-89610E8E40BD">
+        <RegistryValue Root="HKCU" Key="Software\OrbArena\Components" Name="Engine" Value="1" Type="integer" KeyPath="yes" />
+        <File Id="Game" Name="ORB ARENA.exe" Source="tools\godot\Godot_v4.7.2-stable_win64.exe" />
+        <RemoveFolder Id="RemoveInstall" On="uninstall" />
+        <Shortcut Id="StartGame" Directory="ProgramMenuFolder" Name="ORB ARENA" Target="[#Game]" WorkingDirectory="INSTALLDIR" Arguments="--path &quot;[INSTALLDIR].&quot;" />
+        <Shortcut Id="DesktopGame" Directory="DesktopFolder" Name="ORB ARENA" Target="[#Game]" WorkingDirectory="INSTALLDIR" Arguments="--path &quot;[INSTALLDIR].&quot;" />
+      </Component>
+      <Component Id="Config" Directory="INSTALLDIR" Guid="7295F421-A012-4641-9DB7-7AEB8AE8611B">
+        <RegistryValue Root="HKCU" Key="Software\OrbArena\Components" Name="Config" Value="1" Type="integer" KeyPath="yes" />
+        <File Source="project.godot" />
+        <File Source="main.tscn" />
+        <File Source="orb_arena.gdextension" />
+      </Component>
+      <Component Id="Module" Directory="BIN" Guid="97F25248-581D-4CA1-A6A4-637D0398E65E">
+        <RegistryValue Root="HKCU" Key="Software\OrbArena\Components" Name="Module" Value="1" Type="integer" KeyPath="yes" />
+        <RemoveFolder Id="RemoveBin" On="uninstall" />
+        <File Source="bin\orb_arena.dll" />
+      </Component>
+      <Component Id="ExtensionList" Directory="GODOT" Guid="47D14777-5752-4A26-B6A7-A1C67A3538D5">
+        <RegistryValue Root="HKCU" Key="Software\OrbArena\Components" Name="Extensions" Value="1" Type="integer" KeyPath="yes" />
+        <RemoveFolder Id="RemoveGodot" On="uninstall" />
+        <File Source=".godot\extension_list.cfg" />
+      </Component>
+      <Component Id="Fonts" Directory="FONTS" Guid="C8C0D684-6824-473B-A84D-A55FFBB68B69">
+        <RegistryValue Root="HKCU" Key="Software\OrbArena\Components" Name="Fonts" Value="1" Type="integer" KeyPath="yes" />
+        <RemoveFolder Id="RemoveFonts" On="uninstall" />
+        <RemoveFolder Id="RemoveAssets" Directory="ASSETS" On="uninstall" />
+        <File Source="assets\fonts\JetBrainsMono-SemiBold.ttf" DefaultLanguage="0" />
+        <File Source="assets\fonts\Play-Bold.ttf" DefaultLanguage="0" />
+        <File Source="assets\fonts\Play-Regular.ttf" DefaultLanguage="0" />
+        <File Source="assets\fonts\RussoOne-Regular.ttf" DefaultLanguage="0" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="GameFeature" Title="ORB ARENA" Level="1"><ComponentGroupRef Id="GameFiles" /></Feature>
+  </Product>
+</Wix>

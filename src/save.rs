@@ -14,6 +14,8 @@ pub const CROSS_COLORS: [(f32, f32, f32, &str); 6] = [
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct RecordEntry {
+    #[serde(default)]
+    pub rules: String,
     pub mode: String,
     #[serde(default)]
     pub map: u8,
@@ -31,6 +33,8 @@ pub struct RecordEntry {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Profile {
+    #[serde(default)]
+    pub hall: crate::drills::Library,
     pub name: String,
     pub cm360: f32,
     pub dpi: f32,
@@ -38,6 +42,8 @@ pub struct Profile {
     pub crosshair: usize,
     pub crosshair_scale: f32,
     pub show_fps: bool,
+    #[serde(default)]
+    pub weapon: crate::weapon::Settings,
     #[serde(default)]
     pub map: u8,
     /// Unlimited-mode enemy speed multiplier index (see `sim::UNLIM_SPEEDS`).
@@ -56,6 +62,7 @@ fn default_unlim_idx() -> usize {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            hall: Default::default(),
             name: "Игрок".to_string(),
             cm360: 30.0,
             dpi: 800.0,
@@ -63,6 +70,7 @@ impl Default for Profile {
             crosshair: 0,
             crosshair_scale: 1.0,
             show_fps: true,
+            weapon: Default::default(),
             map: MapId::Sandstone.id(),
             unlim_speed: crate::sim::UNLIM_DEFAULT,
             unlim_size: crate::sim::UNLIM_DEFAULT,
@@ -73,6 +81,8 @@ impl Default for Profile {
 
 impl Profile {
     pub fn sanitize(&mut self) {
+        self.hall.sanitize();
+        self.weapon.sanitize();
         self.name = sanitize_name(&self.name);
         self.cm360 = self.cm360.clamp(5.0, 120.0);
         self.dpi = self.dpi.clamp(100.0, 6400.0);
@@ -142,12 +152,24 @@ pub fn load_profile() -> Profile {
     }
 }
 
-pub fn save_profile(p: &Profile) {
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(text) = serde_json::to_string_pretty(p) {
-        let _ = std::fs::write(dir.join("profile.json"), text);
+fn write_profile(path: &std::path::Path, p: &Profile) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(&serde_json::to_vec_pretty(p)?)?;
+    file.sync_all()?;
+    drop(file);
+    // Keep an unreadable old profile available for manual recovery.
+    if let Ok(old) = fs::read(path) {
+        if serde_json::from_slice::<Profile>(&old).is_err() {
+            fs::write(path.with_extension("invalid.bak"), old)?;
+        }
     }
+    fs::rename(temp, path)
+}
+
+pub fn save_profile(p: &Profile) -> bool {
+    std::fs::create_dir_all(data_dir()).and_then(|_| write_profile(&profile_path(), p)).is_ok()
 }
 
 /// Russian date like 23.12.2026
@@ -176,6 +198,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn real_profile_replacement_keeps_records_and_recovers_partial_writes() {
+        let dir = std::env::temp_dir().join(format!("orb-profile-test-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profile.json");
+        std::fs::write(&path,"{").unwrap();
+        let mut profile = Profile::default();
+        profile.weapon.recoil = true;
+        profile.weapon.strength = [25,75,105,200];
+        profile.weapon.preset = 2;
+        write_profile(&path,&profile).unwrap();
+        assert_eq!(std::fs::read_to_string(path.with_extension("invalid.bak")).unwrap(),"{");
+        profile.weapon.spread = true;
+        profile.weapon.intensity = 45;
+        profile.records.push(serde_json::from_str(r#"{"mode":"arena","duration":30,"score":70,"accuracy":50,"kills":1,"headshots":0,"date":"1","online":false,"name":"X","place":1,"players":1}"#).unwrap());
+        write_profile(&path,&profile).unwrap();
+        let mut loaded: Profile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded.weapon,profile.weapon);
+        assert_eq!(loaded.records[0].score,70);
+        loaded.weapon.preset=99;
+        loaded.weapon.intensity=400;
+        loaded.weapon.strength[0]=0;
+        loaded.sanitize();
+        assert_eq!((loaded.weapon.preset,loaded.weapon.intensity,loaded.weapon.strength[0]),(0,200,5));
+        std::fs::remove_file(path.with_extension("invalid.bak")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn legacy_profile_and_record_default_map_to_sandstone() {
         let legacy = r#"{
             "name":"Игрок","cm360":30.0,"dpi":800.0,"fov":95.0,
@@ -187,6 +238,7 @@ mod tests {
             }]
         }"#;
         let mut p: Profile = serde_json::from_str(legacy).expect("legacy profile must parse");
+        assert_eq!(p.weapon,crate::weapon::Settings::default());
         assert_eq!(p.map, MapId::Sandstone.id());
         assert_eq!(p.records[0].map, MapId::Sandstone.id());
         p.sanitize();
@@ -198,6 +250,7 @@ mod tests {
     fn profile_map_round_trips_sanitizes_and_records_keep_old_arena() {
         let mut p = Profile { name: "Тест".into(), map: MapId::OldArena.id(), ..Profile::default() };
         p.records.push(RecordEntry {
+            rules: String::new(),
             mode: "static".into(),
             map: MapId::OldArena.id(),
             duration: 30,
@@ -221,6 +274,25 @@ mod tests {
         bad.sanitize();
         assert_eq!(bad.map, 0);
         assert_eq!(bad.records[0].map, 4);
+    }
+
+    #[test]
+    fn cm360_dpi_formula_matches_degrees_per_mouse_count() {
+        // 30 cm/360 at 800 DPI: 360 * 2.54 / (30 * 800) = 0.0381 deg per count.
+        let p = Profile { cm360: 30.0, dpi: 800.0, ..Profile::default() };
+        assert!((p.deg_per_count() - 0.0381).abs() < 1e-6);
+        // Halving cm/360 doubles sensitivity; doubling DPI halves it.
+        let faster = Profile { cm360: 15.0, ..p.clone() };
+        assert!((faster.deg_per_count() - 2.0 * p.deg_per_count()).abs() < 1e-6);
+        let denser = Profile { dpi: 1600.0, ..p.clone() };
+        assert!((denser.deg_per_count() - 0.5 * p.deg_per_count()).abs() < 1e-6);
+        // A full 360 turn needs the stated number of counts at any DPI.
+        let counts_for_turn = 360.0 / p.deg_per_count();
+        assert!((counts_for_turn - 30.0 * 800.0 / 2.54).abs() < 1.0);
+        // Sanitised bounds keep the value finite and positive.
+        let mut extreme = Profile { cm360: 0.0, dpi: 0.0, ..Profile::default() };
+        extreme.sanitize();
+        assert!(extreme.deg_per_count().is_finite() && extreme.deg_per_count() > 0.0);
     }
 
     #[test]

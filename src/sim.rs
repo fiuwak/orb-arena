@@ -1,4 +1,4 @@
-use crate::map::{ray_sphere, MapDef, EYE_HEIGHT, MOVE_SPEED, PLAYER_RADIUS};
+use crate::map::{ray_sphere, MapDef, CROUCH_EYE_HEIGHT, CROUCH_SPEED, EYE_HEIGHT, MOVE_SPEED, PLAYER_RADIUS};
 use godot::builtin::Vector3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +15,11 @@ pub const BODY_HEIGHT: f32 = 1.72;
 /// Head is a large sphere sitting on top of the body.
 pub const HEAD_RADIUS: f32 = 0.32;
 pub const HEAD_CENTER_Y: f32 = 1.98;
+/// Crouched silhouette: shorter capsule and a lower head sphere.
+pub const CROUCH_BODY_HEIGHT: f32 = 1.20;
+pub const CROUCH_HEAD_CENTER_Y: f32 = 1.38;
+/// Exponential blend rate (1/s) for entering and leaving crouch.
+pub const CROUCH_BLEND_SPEED: f32 = 9.0;
 /// PvP respawn delay and spawn protection (seconds).
 pub const PVP_RESPAWN_DELAY: f32 = 1.6;
 pub const PVP_INVULN: f32 = 1.0;
@@ -89,7 +94,7 @@ impl Mode {
     pub fn name(self) -> &'static str {
         match self {
             Mode::Arena => "АРЕНА",
-            Mode::Static => "СТАТИКА",
+            Mode::Static => "ДРЕЙФ",
             Mode::Strafe => "СТРЕЙФ",
             Mode::Micro => "МИКРО",
             Mode::Unlimited => "БЕЗ ОГРАНИЧЕНИЙ",
@@ -99,8 +104,8 @@ impl Mode {
     pub fn desc(self) -> &'static str {
         match self {
             Mode::Arena => "Подвижные цели по всей карте",
-            Mode::Static => "Неподвижные мишени — чистая точность",
-            Mode::Strafe => "Цели быстро ходят по линиям",
+            Mode::Static => "Медленные случайные смещения для точных кликов",
+            Mode::Strafe => "Непредсказуемые боковые рывки и смена темпа",
             Mode::Micro => "Маленькие юркие цели в центре",
             Mode::Unlimited => "Бесконечный матч · выберите скорость и размер врагов",
         }
@@ -181,7 +186,9 @@ pub struct Enemy {
     pub axis: Vector3,
     pub amp: f32,
     pub speed: f32,
-    pub phase: f32,
+    pub pace: f32,
+    pub hop_in:f32,
+    pub hop_v:f32,
     pub dir: Vector3,
     pub turn: f32,
     pub scale: f32,
@@ -203,7 +210,8 @@ impl Enemy {
             axis: Vector3::new(1.0, 0.0, 0.0),
             amp: 0.0,
             speed: 0.0,
-            phase: 0.0,
+            pace: 1.0,
+            hop_in:0.,hop_v:0.,
             dir: Vector3::new(1.0, 0.0, 0.0),
             turn: 1.0,
             scale: 1.0,
@@ -337,6 +345,7 @@ fn respawn_delay(mode: Mode) -> f32 {
 }
 
 fn revive_enemy(e: &mut Enemy, mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &[Vector3]) {
+    e.hop_in=rng.range(0.35,1.4);e.hop_v=0.;
     e.alive = true;
     e.hp = MAX_HP;
     e.flash = 0.0;
@@ -347,16 +356,11 @@ fn revive_enemy(e: &mut Enemy, mode: Mode, map: &MapDef, rng: &mut Rng, avoid: &
             e.base = pick_spawn(map, rng, avoid, 7.5);
             e.pos = e.base;
             e.dir = random_dir(rng);
-            e.turn = rng.range(0.6, 1.8);
+            e.turn = rng.range(0.2,0.65);
         }
-        Mode::Static => {
+        Mode::Static | Mode::Strafe | Mode::Micro => {
             e.pos = e.base;
-        }
-        Mode::Strafe => {
-            e.phase = rng.range(0.0, TAU);
-        }
-        Mode::Micro => {
-            e.phase = rng.range(0.0, TAU);
+            e.turn=0.;
         }
     }
     e.target = e.pos;
@@ -389,12 +393,13 @@ pub fn spawn_enemies_tuned(
                 e.scale = 1.0;
                 e.kind = 0;
                 e.speed = rng.range(2.1, 3.4);
-                e.phase = rng.range(0.0, TAU);
             }
             Mode::Static => {
                 e.scale = 1.0;
                 e.kind = 0;
                 e.base = map.static_spawns[i % map.static_spawns.len()];
+                e.speed=rng.range(0.65,1.1);
+                e.amp=1.6;
             }
             Mode::Strafe => {
                 e.scale = 1.0;
@@ -407,8 +412,8 @@ pub fn spawn_enemies_tuned(
                     Vector3::new(0.0, 0.0, 1.0)
                 };
                 e.amp = lane.amp;
-                e.speed = lane.speed * 0.62;
-                e.phase = rng.range(0.0, TAU);
+                e.speed = (lane.speed * lane.amp * 0.59).max(2.4);
+                e.amp=e.amp.max(0.9);
             }
             Mode::Micro => {
                 e.scale = 0.58;
@@ -417,13 +422,11 @@ pub fn spawn_enemies_tuned(
                 e.axis = Vector3::new(1.0, 0.0, 0.0);
                 e.amp = 1.0;
                 e.speed = rng.range(4.2, 5.8);
-                e.phase = rng.range(0.0, TAU);
             }
             Mode::Unlimited => {
                 e.scale = size_mul;
                 e.kind = 0;
                 e.speed = rng.range(2.1, 3.4) * speed_mul;
-                e.phase = rng.range(0.0, TAU);
             }
         }
         e.axis = if e.axis.x == 0.0 && e.axis.z == 0.0 {
@@ -443,7 +446,7 @@ pub fn update_enemies(
     mode: Mode,
     map: &MapDef,
     dt: f32,
-    time: f32,
+    _time: f32,
     rng: &mut Rng,
     avoid: &[Vector3],
 ) {
@@ -459,44 +462,44 @@ pub fn update_enemies(
             }
             continue;
         }
-        match mode {
-            Mode::Arena | Mode::Unlimited => {
-                e.turn -= dt;
-                if e.turn <= 0.0 {
-                    let a = rng.range(0.0, TAU);
-                    e.dir = Vector3::new(a.cos(), 0.0, a.sin());
-                    e.turn = rng.range(0.9, 2.3);
-                }
-                let wob = Vector3::new(-e.dir.z, 0.0, e.dir.x) * ((time * 1.6 + e.phase).sin() * 0.55);
-                let vel = e.dir * e.speed + wob;
-                let delta = vel * dt;
-                // Collision radius follows the target size, like its hitbox.
-                let radius = (0.52 * e.scale).max(0.18);
-                let (npos, moved) = map.move_circle(e.pos, delta, radius);
-                let expect = e.speed * dt * 0.4;
-                if moved < expect {
-                    let a = rng.range(0.0, TAU);
-                    e.dir = Vector3::new(a.cos(), 0.0, a.sin());
-                    e.turn = rng.range(0.8, 1.6);
-                }
-                e.pos = Vector3::new(npos.x, 0.0, npos.z);
-                e.target = e.pos;
-            }
-            Mode::Static => {}
-            Mode::Strafe => {
-                let a = e.phase + time * e.speed;
-                let s = a.sin();
-                e.pos = Vector3::new(e.base.x + e.axis.x * s * e.amp, 0.0, e.base.z + e.axis.z * s * e.amp);
-                e.target = e.pos;
-            }
-            Mode::Micro => {
-                let a = e.phase + time * e.speed;
-                let ox = a.sin() * e.amp;
-                let oz = (a * 2.0 + 1.7).sin() * e.amp * 0.72;
-                e.pos = Vector3::new(e.base.x + ox, 0.0, e.base.z + oz);
-                e.target = e.pos;
+        e.turn-=dt;
+        if e.turn<=0. {
+            e.turn=match mode {
+                Mode::Micro=>rng.range(0.11,0.33),Mode::Strafe=>rng.range(0.17,0.56),
+                _=>rng.range(0.23,0.72),
+            };
+            e.pace=rng.range(0.56,1.32);
+            let mut direction=random_dir(rng);
+            if direction.dot(e.dir)>0.42 {direction= -direction;}
+            e.dir=if mode==Mode::Strafe {
+                (e.axis*(-e.axis.dot(e.dir).signum())+direction*0.46).normalized()
+            }else{direction};
+        }
+        let speed=e.speed*e.pace;
+        let mut delta=e.dir*speed*dt;
+        if e.amp>0. {
+            let mut offset=e.pos+delta-e.base;
+            offset.y=0.;
+            if offset.length_squared()>e.amp*e.amp && offset.dot(e.dir)>0. {
+                e.dir=(-offset.normalized()+random_dir(rng)*0.68).normalized();
+                e.turn=rng.range(0.12,0.65);
+                delta=e.dir*speed*dt;
             }
         }
+        let (next,moved)=map.move_circle(e.pos,delta,(0.52*e.scale).max(0.18));
+        if moved<speed*dt*0.4 {e.turn=0.;}
+        // Keep ground collision planar. The render and ray tests both read pos.y.
+        e.pos=next;
+        e.hop_in-=dt;
+        if e.pos.y<=0. && e.hop_in<=0. {
+            e.hop_v=if mode==Mode::Static{rng.range(2.2,3.8)}else{rng.range(4.2,7.2)};
+            e.hop_in=rng.range(0.92,1.95);
+        }
+        if e.hop_v!=0. || e.pos.y>0. {
+            e.pos.y=(e.pos.y+e.hop_v*dt-10.*dt*dt).max(0.);
+            e.hop_v=if e.pos.y<=0. {0.}else{e.hop_v-20.*dt};
+        }
+        e.target=e.pos;
     }
 }
 
@@ -519,7 +522,6 @@ pub fn mark_dead(e: &mut Enemy, mode: Mode) {
 #[derive(Clone, Debug)]
 pub struct RayHit {
     pub index: usize,
-    pub enemy_id: u32,
     pub part: u8,
     pub t: f32,
     pub point: Vector3,
@@ -587,7 +589,7 @@ pub fn raycast_players(
             .filter(|t| *t > 0.0 && *t < max_t);
         // Body capsule stretched from the floor up to the head.
         let y_bot = p.pos.y + BODY_RADIUS;
-        let y_top = p.pos.y + BODY_HEIGHT - BODY_RADIUS;
+        let y_top = p.pos.y + p.body_height() - BODY_RADIUS;
         let body_t = ray_capsule_y(origin, dir, p.pos.x, p.pos.z, y_bot, y_top, BODY_RADIUS)
             .filter(|t| *t > 0.0 && *t < max_t);
         // The head sphere overlaps the top of the body capsule, so prefer the head
@@ -641,7 +643,7 @@ pub fn raycast_enemies(enemies: &[Enemy], origin: Vector3, dir: Vector3, max_t: 
         if let Some((part, t)) = local {
             if best.as_ref().map_or(true, |b| t < b.t) {
                 let point = origin + dir * t;
-                best = Some(RayHit { index: i, enemy_id: e.id, part, t, point });
+                best = Some(RayHit { index: i, part, t, point });
             }
         }
     }
@@ -712,6 +714,10 @@ pub struct PlayerState {
     pub grounded: bool,
     pub yaw: f32,
     pub pitch: f32,
+    /// True while the crouch key is held; blended into `crouch_amt` for visuals.
+    pub crouch: bool,
+    /// 0.0 standing, 1.0 fully crouched.
+    pub crouch_amt: f32,
     pub stats: PlayerStats,
     /// Client-side network interpolation target.
     pub target: Vector3,
@@ -724,6 +730,7 @@ pub struct PlayerState {
     pub flash: f32,
     /// Host-side guard (seconds) that ignores stale client positions right after respawn.
     pub spawn_hold: f32,
+    pub next_shot: f32,
 }
 
 impl PlayerState {
@@ -736,6 +743,8 @@ impl PlayerState {
             grounded: true,
             yaw,
             pitch: 0.0,
+            crouch: false,
+            crouch_amt: 0.0,
             stats: PlayerStats::default(),
             target: pos,
             has_target: false,
@@ -745,11 +754,17 @@ impl PlayerState {
             invuln: 0.0,
             flash: 0.0,
             spawn_hold: 0.0,
+            next_shot: 0.0,
         }
     }
 
     pub fn eye(&self) -> Vector3 {
-        Vector3::new(self.pos.x, self.pos.y + EYE_HEIGHT, self.pos.z)
+        let k = self.crouch_amt.clamp(0.0, 1.0);
+        Vector3::new(
+            self.pos.x,
+            self.pos.y + EYE_HEIGHT + (CROUCH_EYE_HEIGHT - EYE_HEIGHT) * k,
+            self.pos.z,
+        )
     }
 
     /// Teleports the player and clears any vertical momentum (spawn/respawn).
@@ -761,16 +776,29 @@ impl PlayerState {
         self.grounded = true;
         self.yaw = yaw;
         self.pitch = 0.0;
+        self.crouch = false;
+        self.crouch_amt = 0.0;
+        self.next_shot = 0.0;
     }
 
-    /// Shared local movement step: horizontal input + jump + gravity/collision.
-    pub fn step_move(&mut self, map: &MapDef, wish: Vector3, jump: bool, dt: f32) {
+    /// Blends the visual/physics crouch amount toward the held state.
+    pub fn tick_crouch(&mut self, dt: f32) {
+        let goal = if self.crouch { 1.0 } else { 0.0 };
+        let k = 1.0 - (-CROUCH_BLEND_SPEED * dt.max(0.0)).exp();
+        self.crouch_amt = (self.crouch_amt + (goal - self.crouch_amt) * k).clamp(0.0, 1.0);
+    }
+
+    /// Shared local movement step: horizontal input + crouch + jump + gravity/collision.
+    pub fn step_move(&mut self, map: &MapDef, wish: Vector3, jump: bool, crouch: bool, dt: f32) {
+        self.crouch = crouch;
+        self.tick_crouch(dt);
+        let speed = if self.crouch { CROUCH_SPEED } else { MOVE_SPEED };
         let res = map.step_move(
             self.pos,
             self.vel_y,
             self.grounded,
             wish,
-            MOVE_SPEED,
+            speed,
             jump,
             dt,
             PLAYER_RADIUS,
@@ -780,12 +808,22 @@ impl PlayerState {
         self.grounded = res.grounded;
     }
 
+    pub fn body_height(&self) -> f32 {
+        let k = self.crouch_amt.clamp(0.0, 1.0);
+        BODY_HEIGHT + (CROUCH_BODY_HEIGHT - BODY_HEIGHT) * k
+    }
+
+    pub fn head_center_y(&self) -> f32 {
+        let k = self.crouch_amt.clamp(0.0, 1.0);
+        HEAD_CENTER_Y + (CROUCH_HEAD_CENTER_Y - HEAD_CENTER_Y) * k
+    }
+
     pub fn body_center(&self) -> Vector3 {
-        Vector3::new(self.pos.x, self.pos.y + BODY_HEIGHT * 0.55, self.pos.z)
+        Vector3::new(self.pos.x, self.pos.y + self.body_height() * 0.55, self.pos.z)
     }
 
     pub fn head_center(&self) -> Vector3 {
-        Vector3::new(self.pos.x, self.pos.y + HEAD_CENTER_Y, self.pos.z)
+        Vector3::new(self.pos.x, self.pos.y + self.head_center_y(), self.pos.z)
     }
 }
 
@@ -908,20 +946,23 @@ mod tests {
         let mut enemies = spawn_enemies_tuned(Mode::Unlimited, &map, &mut rng, &avoid, 2.0, 1.5);
         let start: Vec<Vector3> = enemies.iter().map(|e| e.pos).collect();
         let mut moved = 0usize;
+        let mut jumped=false;
         let mut t = 0.0f32;
         for _ in 0..240 {
             t += 1.0 / 60.0;
             update_enemies(&mut enemies, Mode::Unlimited, &map, 1.0 / 60.0, t, &mut rng, &avoid);
+            jumped|=enemies.iter().any(|e|e.pos.y>0.35);
         }
         for (e, s) in enemies.iter().zip(start.iter()) {
             assert!(e.pos.x.is_finite() && e.pos.z.is_finite());
             assert!(e.pos.x.abs() <= ARENA_HALF && e.pos.z.abs() <= ARENA_HALF);
-            assert_eq!(e.pos.y, 0.0);
+            assert!((0.0..=1.31).contains(&e.pos.y));
             assert_eq!(e.scale, 1.5);
             if (e.pos.x - s.x).hypot(e.pos.z - s.z) > 0.5 {
                 moved += 1;
             }
         }
+        assert!(jumped);
         assert!(moved >= enemies.len() / 2, "most bots should roam (moved {moved})");
 
         // Kill one with an explicit respawn delay; it must come back at its size/speed.
@@ -980,5 +1021,98 @@ mod tests {
         let d = (small_head - origin).normalized();
         let hit = raycast_enemies(&[small], origin, d, 50.0).expect("half-size head hit");
         assert_eq!(hit.part, 1);
+    }
+
+    fn empty_map() -> MapDef {
+        MapDef {
+            id: MapId::OldArena,
+            solids: Vec::new(),
+            spawn_candidates: Vec::new(),
+            player_spawns: Vec::new(),
+            static_spawns: Vec::new(),
+            lanes: Vec::new(),
+            micro_centers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn crouch_lowers_silhouette_slows_walk_and_resets_on_respawn() {
+        let target_pos = Vector3::new(0.0, 0.0, 5.0);
+        let mut target = PlayerState::new(2, "target", target_pos, 0.0);
+        let mut players = BTreeMap::new();
+        players.insert(2u32, target.clone());
+
+        // Standing eye, body and head heights match the published constants.
+        assert!((target.eye().y - EYE_HEIGHT).abs() < 1e-5);
+        assert!((target.body_height() - BODY_HEIGHT).abs() < 1e-5);
+        assert!((target.head_center_y() - HEAD_CENTER_Y).abs() < 1e-5);
+        let origin = Vector3::new(0.0, 1.8, 0.0);
+        let dir = Vector3::new(0.0, 0.0, 1.0);
+        let standing_hit = raycast_players(&players, 1, origin, dir, 50.0).expect("standing head hit");
+        assert_eq!(standing_hit.id, 2);
+        assert_eq!(standing_hit.part, 1);
+
+        // Hold crouch for half a second: the blend converges toward 1.0.
+        target.crouch = true;
+        for _ in 0..30 {
+            target.tick_crouch(1.0 / 60.0);
+        }
+        assert!(target.crouch_amt > 0.98, "crouch_amt = {}", target.crouch_amt);
+        assert!((target.eye().y - CROUCH_EYE_HEIGHT).abs() < 0.01);
+        assert!((target.body_height() - CROUCH_BODY_HEIGHT).abs() < 0.01);
+        assert!((target.head_center_y() - CROUCH_HEAD_CENTER_Y).abs() < 0.01);
+        assert!((target.head_center().y - CROUCH_HEAD_CENTER_Y).abs() < 0.01);
+
+        // The same horizontal ray at y = 1.8 misses the crouched player entirely.
+        players.insert(2u32, target.clone());
+        assert!(
+            raycast_players(&players, 1, origin, dir, 50.0).is_none(),
+            "crouched silhouette top is below y = 1.8"
+        );
+        // A lower shot still connects and lands on the crouched body.
+        let low_hit = raycast_players(&players, 1, Vector3::new(0.0, 0.9, 0.0), dir, 50.0)
+            .expect("crouched body hit");
+        assert_eq!(low_hit.part, 0);
+        // A ray at standing head height must also miss the hidden head sphere.
+        let head_ray = Vector3::new(0.0, CROUCH_HEAD_CENTER_Y + HEAD_RADIUS + 0.05, 0.0);
+        assert!(raycast_players(&players, 1, head_ray, dir, 50.0).is_none());
+
+        // Standing up blends back to zero and restores the tall silhouette.
+        target.crouch = false;
+        for _ in 0..30 {
+            target.tick_crouch(1.0 / 60.0);
+        }
+        assert!(target.crouch_amt < 0.02, "crouch_amt = {}", target.crouch_amt);
+
+        // Respawn clears crouch even if the key was held when dying.
+        target.crouch = true;
+        target.crouch_amt = 0.8;
+        target.place_at(Vector3::new(1.0, 0.0, 1.0), 0.0);
+        assert!(!target.crouch);
+        assert_eq!(target.crouch_amt, 0.0);
+        assert!((target.eye().y - EYE_HEIGHT).abs() < 1e-5);
+
+        // Crouch-walk is slower than standing walk over the same 1 second.
+        let map = empty_map();
+        let mut walker = PlayerState::new(1, "walker", Vector3::new(0.0, 0.0, 0.0), 0.0);
+        let wish = Vector3::new(0.0, 0.0, 1.0);
+        for _ in 0..60 {
+            walker.step_move(&map, wish, false, false, 1.0 / 60.0);
+        }
+        let stand_dist = walker.pos.z;
+        assert!((stand_dist - MOVE_SPEED).abs() < 0.15, "standing dist {stand_dist} vs {MOVE_SPEED}");
+        assert!(!walker.crouch);
+
+        walker.place_at(Vector3::new(0.0, 0.0, 0.0), 0.0);
+        for _ in 0..60 {
+            walker.step_move(&map, wish, false, true, 1.0 / 60.0);
+        }
+        let crouch_dist = walker.pos.z;
+        assert!(walker.crouch);
+        assert!(
+            (crouch_dist - CROUCH_SPEED).abs() < 0.15,
+            "crouch dist {crouch_dist} vs {CROUCH_SPEED}"
+        );
+        assert!(crouch_dist < stand_dist * 0.55, "crouch {crouch_dist} standing {stand_dist}");
     }
 }

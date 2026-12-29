@@ -29,9 +29,9 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     let mc = accent2();
     text_l(c, &ft, x0 + 2.0, 62.0, 44, text_col(), "ЛОББИ");
     let mut cx = x0 + 2.0 + measure(&ft, 44, "ЛОББИ") + 22.0;
-    cx = chip(c, &fm, cx, 47.0, 13, mc, "PVP  ·  БЕЗ БОТОВ") + 10.0;
+    cx = chip(c, &fm, cx, 47.0, 13, mc, if app.hall.duel_host {"ДУЭЛЬ РЕАКЦИЙ"}else{"PVP  ·  БЕЗ БОТОВ"}) + 10.0;
     cx = chip(c, &fm, cx, 47.0, 13, accent(), &format!("{} СЕК", app.lobby_duration)) + 10.0;
-    cx = chip(c, &fm, cx, 47.0, 13, gold(), &format!("КАРТА: {}", app.lobby_map.name())) + 10.0;
+    cx = chip(c, &fm, cx, 47.0, 13, gold(), &if app.hall.duel_host {"10 СИГНАЛОВ".into()}else{format!("КАРТА: {}", app.lobby_map.name())}) + 10.0;
     if app.in_online {
         let _ = chip(c, &fm, cx, 47.0, 13, green(), "СЕТЬ · RADMIN VPN");
     }
@@ -59,7 +59,8 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     let pw = lw - 48.0;
     text_l(c, &fh, px, ly + 38.0, 19, text_col(), "ИГРОКИ");
     c.draw_rect(rect(px, ly + 50.0, 46.0, 3.0), mc);
-    text_r(c, &fm, px + pw, ly + 34.0, 12, dim(), &format!("{}/17  ·  МАКС 17", app.lobby_players.len()));
+    let max=if app.hall.duel_host {2}else{17};
+    text_r(c, &fm, px + pw, ly + 34.0, 12, dim(), &format!("{}/{max}  ·  МАКС {max}", app.lobby_players.len()));
     c.draw_rect(rect(px, ly + 62.0, pw, 1.0), ca(0.5, 0.6, 0.78, 0.18));
 
     let players = app.lobby_players.clone();
@@ -236,8 +237,10 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
     if app.is_host {
         let total = app.lobby_players.len();
         let ready = app.lobby_players.iter().filter(|p| p.is_host || p.ready).count();
-        let all_ready = ready == total;
-        let status = if all_ready {
+        let all_ready = ready == total && (!app.hall.duel_host || total==2);
+        let status = if app.hall.duel_host && total<2 {
+            "Ожидаем второго игрока…".to_string()
+        }else if all_ready {
             format!("Все игроки готовы ({}/{}) — можно начинать!", ready, total)
         } else {
             format!("Готовы {}/{} игроков. Ожидаем остальных…", ready, total)
@@ -275,6 +278,7 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
 
     // ---------------------------------------------------------- countdown overlay
     if let Some(cd) = app.countdown {
+        app.zones.clear();
         let secs = cd.ceil().max(1.0) as i32;
         c.draw_rect(rect(0.0, 0.0, s.x, s.y), ca(0.010, 0.016, 0.035, 0.82));
         let cx = s.x * 0.5;
@@ -290,7 +294,8 @@ pub fn draw_lobby(app: &mut App, c: &mut Gd<Control>, s: Vector2) {
         c.draw_circle(v2(cx, cy - 10.0), 100.0, ca(0.03, 0.05, 0.09, 0.98));
         text_c(c, &ft, cx, cy - 10.0, 118 + (pulse * 10.0) as i32, mc, &format!("{}", secs));
         text_c(c, &fh, cx, cy - 158.0, 20, text_col(), "МАТЧ НАЧНЁТСЯ ЧЕРЕЗ");
-        text_c(c, &fm, cx, cy + 128.0, 16, muted(), &format!("PVP  ·  {}  ·  {} СЕК  ·  БЕЗ БОТОВ", app.lobby_map.name(), app.lobby_duration));
+        let subtitle=if app.hall.duel_host {"ДУЭЛЬ РЕАКЦИЙ  ·  10 СИГНАЛОВ".into()}else{format!("PVP  ·  {}  ·  {} СЕК  ·  БЕЗ БОТОВ", app.lobby_map.name(), app.lobby_duration)};
+        text_c(c, &fm, cx, cy + 128.0, 16, muted(), &subtitle);
     }
 }
 

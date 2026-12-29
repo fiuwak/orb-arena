@@ -1,5 +1,7 @@
 # Godot cache and generated GDExtension list (run.bat recreates it)
 .godot/
+/.orb-check/
+/dist/
 
 # Compiled game library
 /bin/
